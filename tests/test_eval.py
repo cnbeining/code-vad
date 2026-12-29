@@ -368,7 +368,8 @@ def cv_protocol(tmp):
         assert len({fold_of[c] for c in ("s00", "s01", "s02")}) == 1
         assert len(table["groups"]) == 12 - 2 + 10 - 2 and set(fold_of.values()) == set(range(cv.K))
         delta = json.loads(result.read_text())["delta"]  # a system against itself
-        assert delta["auc"] == 0 and delta["fa5"] == 0 and delta["auc_ci"] == [0, 0]
+        assert delta["auc"] == 0 and delta["fa5"] == 0
+        assert delta["auc_ci_conditional"] == [0, 0] and "conditional" in out
         assert not delta["meets"]
         rc, out = call(*common, "--write-folds")
         assert rc == 2 and "frozen, not rewritten" in out, out
@@ -388,6 +389,31 @@ def cv_protocol(tmp):
         moved = [s * 0.5 if fold[i] == k else s for i, s in enumerate(scores)]
         after = cv.fit_thresholds(moved, labels, fold, 5)
         assert after[k] == before[k] and after != before
+    # The whole grid path: what fold 0 is given must not depend on fold 0's
+    # labels, although the choice made for the other folds does.
+    rng = np.random.default_rng(3)
+    fold = [i % cv.K for i in range(20)]
+    labels = [(rng.random(300) < 0.5, np.zeros(300, bool)) for _ in fold]
+
+    def member(on_fold0, elsewhere, scale):  # how closely scores follow labels
+        scores = [scale * (q * y + (1 - q) * rng.random(300))
+                  for q, (y, _) in zip((on_fold0 if f == 0 else elsewhere for f in fold), labels)]
+        return {"scores": scores, "native": [s > 0 for s in scores]}
+
+    # The first shines on fold 0 only; the second is a little better elsewhere,
+    # on another scale.
+    members = [member(0.9, 0.1, 1.0), member(0.0, 0.2, 0.5)]
+    flipped = [(~y, ig) if f == 0 else (y, ig) for f, (y, ig) in zip(fold, labels)]
+    for how in ("fa5", "auc"):
+        picks, result = cv.outer_folds(members, labels, fold, how)
+        picks2, result2 = cv.outer_folds(members, flipped, fold, how)
+        assert picks2[1:] != picks[1:], (how, picks, picks2)  # or this proves nothing
+        assert picks2[0] == picks[0], (how, picks, picks2)
+        for pct in (5, 1):
+            own = cv.fit_thresholds(members[picks[0]]["scores"], labels, fold, pct)[0]
+            assert np.float64(result[f"tau{pct}"][0]).tobytes() == np.float64(own).tobytes()
+            assert (np.float64(result2[f"tau{pct}"][0]).tobytes()
+                    == np.float64(result[f"tau{pct}"][0]).tobytes()), (how, pct)
     print("PASS cv_dev groups speakers and sources without leakage, fits thresholds "
           "on training folds, refuses holdout")
 

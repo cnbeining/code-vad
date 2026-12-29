@@ -4,10 +4,11 @@
 #include "l1/frontend.h"
 
 #define HP_HZ 75.0
-/* Fixed: no bin counts as more than 40 dB below the frame's mean bin. What lies
- * deeper is int16 rounding residue or window leakage. It does not scale with
- * the signal, yet whitening and log spectra would weigh it like content, so
- * results on clean audio would depend on the input level. */
+/* Fixed: a relative floor, FLOOR_REL times the frame's mean bin (40 dB below
+ * it), is added to every bin. Without it, bins with no signal hold only int16
+ * rounding residue, whose size does not follow the signal level, and whitening
+ * and log spectra weigh that like content: results on clean audio then depend
+ * on the input level. */
 #define FLOOR_REL 1e-4f
 
 /* First bin of each band, then one past the last: narrow where speech is. */

@@ -11,11 +11,11 @@
     "fa1": 0.5293418466086586,
     "miss1": 0.010734887531146533
    },
-   "auc_ci": [
+   "auc_ci_conditional": [
     0.9250439870971391,
     0.9615891378628032
    ],
-   "fa5_ci": [
+   "fa5_ci_conditional": [
     0.15559968702280702,
     0.258745603225245
    ],
@@ -300,5 +300,6 @@
  ],
  "picks": null,
  "resamples": 2000,
- "seed": 20261229
+ "seed": 20261229,
+ "intervals": "95 % paired group bootstrap, conditional on outer-fold selection and threshold fitting; not an unconditional generalisation interval"
 }

@@ -22,16 +22,23 @@ recording, directly or through other clips, form one group, and a group goes to
 one fold. eval/cv_folds.json freezes the table; a run that computes a different
 one aborts.
 
-Protocol, fixed:
-  - tau1 and tau5 of a fold are fitted on the other four folds only, then
-    applied to the held-out fold. Held-out miss rates are therefore not exactly
-    1 % and 5 %, and are reported.
-  - With several candidates, each held-out fold takes the member (the baseline
-    included) with the lowest training-fold FA@5 (--select auc: highest AUC);
-    ties go to the earlier one, the baseline first.
-  - ROC-AUC, FA and lags are pooled over the held-out folds.
-  - 95 % intervals come from a bootstrap over groups, not clips or frames,
-    stratified by category, and paired: one resample scores both systems.
+Protocol, fixed and nested. For each outer fold, using the other four only:
+  - With several candidates, one member (the baseline included) is chosen: the
+    lowest FA@5 on those four folds (--select auc: highest AUC); ties go to the
+    earlier one, the baseline first.
+  - tau1 and tau5 are fitted on that member's own scores on those four folds.
+  - The member and its thresholds are then applied to the outer fold. Held-out
+    miss rates are therefore not exactly 1 % and 5 %, and are reported.
+ROC-AUC, FA and lags are pooled over the outer folds. With a grid, the pooled
+ROC-AUC ranks scores of different members against each other.
+
+The 95 % intervals are CONDITIONAL on the outer-fold selection and threshold
+fitting: a bootstrap over speaker/source groups (not clips or frames),
+stratified by category and paired, of the held-out decisions as they were made.
+No resample selects or fits again, so these are not unconditional
+generalisation intervals. They are development-stage evidence, to be read with
+agreement in at least 4 of the 5 outer folds, lags <= 80 ms and the synthetic
+probes. holdout stays locked for final Phase 3 reporting.
 """
 import argparse
 import collections
@@ -52,6 +59,8 @@ K = 5
 RESAMPLES = 2000
 SEED = 20261229
 LAG_LIMIT_MS = 80
+INTERVALS = ("95 % paired group bootstrap, conditional on outer-fold selection and threshold "
+             "fitting; not an unconditional generalisation interval")
 
 
 class Library(ev.dets.CodeVad):
@@ -194,11 +203,19 @@ def select(systems, labels, fold, how):
     return [min(range(len(systems)), key=lambda j: keys[j][k]) for k in range(K)]
 
 
-def held_out(system, labels, fold):
+def outer_folds(members, labels, fold, how):
+    """The nested protocol. Returns (the member chosen for each outer fold, the
+    system those choices make). Fold k's choice and thresholds use only the
+    clips outside fold k: each member is thresholded on its own scores, and
+    nothing is fitted on the stitched result."""
+    picks = select(members, labels, fold, how) if len(members) > 1 else [0] * K
+    out = {key: [members[picks[f]][key][i] for i, f in enumerate(fold)]
+           for key in ("scores", "native")}
     for pct in (5, 1):
-        taus = fit_thresholds(system["scores"], labels, fold, pct)
-        system[f"hit{pct}"] = [s >= taus[fold[i]] for i, s in enumerate(system["scores"])]
-        system[f"tau{pct}"] = taus
+        fitted = [fit_thresholds(m["scores"], labels, fold, pct) for m in members]
+        out[f"tau{pct}"] = [fitted[picks[k]][k] for k in range(K)]
+        out[f"hit{pct}"] = [s >= out[f"tau{pct}"][fold[i]] for i, s in enumerate(out["scores"])]
+    return picks, out
 
 
 def pooled_metrics(system, labels, idx):
@@ -301,6 +318,7 @@ def compare(records, labels, fold, table, systems):
         s["by_slice"] = {n: pooled_metrics(s, labels, idx) for n, idx in slices(records).items()}
 
     print("\n## Held-out results, pooled over the five folds")
+    print(f"Bracketed intervals: {INTERVALS}.")
     out = {"systems": {}}
     for s in both:
         m = s["pooled"]
@@ -312,7 +330,8 @@ def compare(records, labels, fold, table, systems):
               f"  lags, tau5:   {lag_text(s['lag_tau5'])}\n  lags, native: {lag_text(s['lag_native'])}\n"
               f"  tau5 by fold: {' '.join(f'{t:.4f}' for t in s['tau5'])}")
         out["systems"][s["role"]] = {
-            "name": s["name"], "pooled": m, "auc_ci": ci_auc, "fa5_ci": ci_fa,
+            "name": s["name"], "pooled": m, "auc_ci_conditional": ci_auc,
+            "fa5_ci_conditional": ci_fa,
             "lag_tau5": s["lag_tau5"], "lag_native": s["lag_native"],
             "tau5": s["tau5"], "tau1": s["tau1"], "folds": s["by_fold"], "slices": s["by_slice"]}
 
@@ -370,14 +389,15 @@ def compare(records, labels, fold, table, systems):
     auc_ok = ci_auc[0] > 0 and auc_folds >= 4
     fa_ok = ci_fa[1] < 0 and fa_folds >= 4
     print(f"\n## Candidate minus baseline\n"
-          f"  dROC-AUC {d_auc:+.4f}  95 % [{ci_auc[0]:+.4f}, {ci_auc[1]:+.4f}]  folds better {auc_folds}/{K}\n"
-          f"  dFA@5    {d_fa:+.4f}  95 % [{ci_fa[0]:+.4f}, {ci_fa[1]:+.4f}]  folds better {fa_folds}/{K}\n"
+          f"  dROC-AUC {d_auc:+.4f}  conditional 95 % [{ci_auc[0]:+.4f}, {ci_auc[1]:+.4f}]  folds better {auc_folds}/{K}\n"
+          f"  dFA@5    {d_fa:+.4f}  conditional 95 % [{ci_fa[0]:+.4f}, {ci_fa[1]:+.4f}]  folds better {fa_folds}/{K}\n"
           f"  lags <= {LAG_LIMIT_MS} ms (tau5 and native): {'yes' if lag_ok else 'NO'}\n"
-          f"  meets the CV and lag criteria (dFA@5 or dAUC interval excludes 0 with >= 4/5 folds, lags): "
+          f"  meets the CV and lag criteria (a conditional dFA@5 or dAUC interval excludes 0 with >= 4/5 outer folds, lags): "
           f"{'YES' if (auc_ok or fa_ok) and lag_ok else 'NO'}\n"
           f"  NOT checked here: the synthetic probes (a step also needs zero probe regressions).")
-    out["delta"] = {"auc": d_auc, "auc_ci": ci_auc, "auc_folds": auc_folds, "fa5": d_fa,
-                    "fa5_ci": ci_fa, "fa5_folds": fa_folds, "lags_ok": lag_ok,
+    out["delta"] = {"auc": d_auc, "auc_ci_conditional": ci_auc, "auc_folds": auc_folds,
+                    "fa5": d_fa, "fa5_ci_conditional": ci_fa, "fa5_folds": fa_folds,
+                    "lags_ok": lag_ok,
                     "meets": bool((auc_ok or fa_ok) and lag_ok)}
     return out
 
@@ -421,22 +441,25 @@ def run(args, tmp):
         systems.append({"role": role, "name": name, "scores": [s for s, _, _ in scored],
                         "native": [d for _, d, _ in scored]})
 
+    baseline, *candidates = systems
+    _, result = outer_folds([baseline], labels, fold, args.select)
+    results = [dict(result, role="baseline", name=baseline["name"])]
     picks = None
-    if len(systems) > 2:  # a grid: choose per fold on the training folds
-        picks = select(systems, labels, fold, args.select)
-        print(f"\nPicked on the training folds ({args.select}), fold by fold: "
-              + ", ".join(f"{k}: {systems[j]['name']}" for k, j in enumerate(picks)))
-        chosen = {"role": "candidate", "name": "picked per fold"}
-        for key in ("scores", "native"):
-            chosen[key] = [systems[picks[fold[i]]][key][i] for i in range(len(records))]
-        systems = [systems[0], chosen]
-    for s in systems:
-        held_out(s, labels, fold)
+    if candidates:
+        grid = len(candidates) > 1  # then the baseline is one of the choices
+        members = systems if grid else candidates
+        chosen, result = outer_folds(members, labels, fold, args.select)
+        if grid:
+            picks = chosen
+            print(f"\nPicked on the training folds ({args.select}), fold by fold: "
+                  + ", ".join(f"{k}: {members[j]['name']}" for k, j in enumerate(picks)))
+        results.append(dict(result, role="candidate",
+                            name="picked per fold" if grid else candidates[0]["name"]))
 
-    out = compare(records, labels, fold, table, systems)
+    out = compare(records, labels, fold, table, results)
     out.update(split="dev", sha256sums_sha256=digest, groups=len(table["groups"]),
                fold_clips=[fold.count(k) for k in range(K)], picks=picks,
-               resamples=RESAMPLES, seed=SEED)
+               resamples=RESAMPLES, seed=SEED, intervals=INTERVALS)
     if args.out_json:
         args.out_json.write_text(json.dumps(out, indent=1, allow_nan=False) + "\n")
         print(f"\nJSON: {args.out_json}")
