@@ -1,7 +1,8 @@
 /* Per-band noise tracking and the Gaussian likelihood ratio test against it.
  * The first estimate comes from unvoiced frames only, so a stream that starts
  * inside speech is not learned as noise. Afterwards it follows frames judged
- * speech-free, and a sliding minimum lifts it when the noise itself rises.
+ * speech-free, never rising on a gliding pitch, and a sliding minimum lifts
+ * it when the noise itself rises.
  * A priori SNR is decision-directed (Ephraim-Malah); the likelihood ratio is
  * Sohn-Kim-Sung's. */
 #ifndef CV_L3_NOISE_FLOOR_H
@@ -29,7 +30,8 @@ typedef struct {
 
 void cv_noise_floor_reset(cv_noise_floor *nf);
 /* Returns the mean log likelihood ratio over bands CV_LLR_BAND_LO and up.
- * `pitch` is the frame's: voiced frames stay out of the first estimate. */
+ * `pitch` is the frame's: voiced frames stay out of the first estimate, and a
+ * gliding one stops the noise rising. */
 float cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
                             const cv_pitch *pitch);
 

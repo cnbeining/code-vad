@@ -17,7 +17,7 @@
 #define SMOOTHING 0.5f     /* of band power, before the minimum search */
 #define NOISE_KEEP 0.98f   /* noise recursion when speech is absent */
 #define MIN_BIAS 1.5f      /* mean / minimum of the smoothed noise power */
-#define DD_KEEP 0.92f      /* decision-directed weight on the last frame */
+#define DD_KEEP 0.85f      /* decision-directed weight on the last frame; Phase 2 */
 #define XI_MIN 0.03f
 #define GAMMA_MAX 1000.0f
 #define LLR_MAX 20.0f
@@ -50,9 +50,10 @@ static float first_estimate(const cv_noise_floor *nf, int b)
 }
 
 /* One band: its log likelihood ratio, then the noise update. `starting` is set
- * until the first estimate has settled; `learn` if this frame goes into it. */
+ * until the first estimate has settled; `learn` if this frame goes into it;
+ * `gliding` if its pitch moves as a talking voice does. */
 static float update_band(cv_noise_floor *nf, int b, float p, int starting,
-                         int learn)
+                         int learn, int gliding)
 {
     float gamma, xi, gain, llr, keep, low;
 
@@ -80,6 +81,10 @@ static float update_band(cv_noise_floor *nf, int b, float p, int starting,
         /* Adapt where speech is improbable. */
         keep = NOISE_KEEP + (1.0f - NOISE_KEEP) *
                                 cv_logistic(2.0f * (llr - PRESENT_LLR));
+        /* A voice's power is mostly speech: do not rise towards it, or the
+         * weaker frames that follow drown. A held note is not frozen. */
+        if (gliding && p > nf->noise[b])
+            keep = 1.0f;
         nf->noise[b] = keep * nf->noise[b] + (1.0f - keep) * p;
         /* The floor cannot sit below what the last 1.28 s never went under:
          * that means the noise itself rose. */
@@ -122,7 +127,8 @@ float cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
     nf->unvoiced += learn;
 
     for (b = 0; b < CV_BANDS; b++) {
-        float llr = update_band(nf, b, band[b], starting, learn);
+        float llr =
+            update_band(nf, b, band[b], starting, learn, pitch->glide);
         if (b >= CV_LLR_BAND_LO && b < CV_LLR_BAND_HI)
             sum += llr;
     }
