@@ -114,6 +114,12 @@ $(BUILD)/dump_cues: tools/dump_cues.c $(SRCS) $(HDRS)
 
 dump-cues: $(BUILD)/dump_cues
 
+# Frame loop of eval/cv_dev.py, which runs this target itself. Renamed into
+# place, so a concurrent run never loads half a file.
+$(BUILD)/libbatch_score.so: tools/batch_score.c include/code_vad.h
+	@mkdir -p $(@D)
+	$(CC) $(WARN) -O3 -fPIC -Iinclude $(CFLAGS) -shared $< -o $@.$$$$ && mv -f $@.$$$$ $@
+
 # Eval harness regression tests. Needs .venv; uses a throwaway synthetic fixture.
 check-eval: size $(BUILD)/bench_rtf
 	.venv/bin/python tests/test_eval.py

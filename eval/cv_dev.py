@@ -43,8 +43,13 @@ probes. holdout stays locked for final Phase 3 reporting.
 """
 import argparse
 import collections
+import concurrent.futures
+import contextlib
 import ctypes
+import functools
 import json
+import multiprocessing
+import os
 import subprocess
 import sys
 import tempfile
@@ -62,6 +67,22 @@ SEED = 20261229
 LAG_LIMIT_MS = 80
 INTERVALS = ("95 % paired group bootstrap, conditional on outer-fold selection and threshold "
              "fitting; not an unconditional generalisation interval")
+JOBS = min(8, len(os.sched_getaffinity(0)))  # scoring processes
+
+
+@functools.cache
+def batch_loop():
+    """cv_batch_score of tools/batch_score.c, built by make when out of date."""
+    target = "build/libbatch_score.so"
+    made = subprocess.run(["make", "-s", "-C", str(ev.ROOT), target], capture_output=True, text=True)
+    if made.returncode:
+        raise ev.BenchError(f"make {target} failed:\n{made.stderr}")
+    fn = ctypes.CDLL(str(ev.ROOT / target)).cv_batch_score
+    fn.restype = None
+    fn.argtypes = [ctypes.c_void_p] * 3 + [
+        np.ctypeslib.ndpointer(np.int16, flags="C"), ctypes.c_size_t,
+        np.ctypeslib.ndpointer(np.float32, flags="C"), np.ctypeslib.ndpointer(np.intc, flags="C")]
+    return fn
 
 
 class Library(ev.dets.CodeVad):
@@ -75,6 +96,43 @@ class Library(ev.dets.CodeVad):
         lib.code_vad_push_frame.restype = ctypes.c_float
         self.lib, self.handle = lib, lib.code_vad_create()
         self.decision = ctypes.c_int()
+        self.loop = batch_loop()
+
+    def score(self, x):
+        """(grid scores, grid native decisions) as ev.score_clip returns them,
+        with the frame loop in C. The grid is the native hop, so nothing is held."""
+        n = len(x) // ev.HOP
+        prob, decision = np.empty(n, np.float32), np.empty(n, np.intc)
+        self.loop(ctypes.cast(self.lib.code_vad_reset, ctypes.c_void_p),
+                  ctypes.cast(self.lib.code_vad_push_frame, ctypes.c_void_p),
+                  self.handle, np.ascontiguousarray(x), n, prob, decision)
+        score = prob.astype(np.float64)
+        if not np.all((score >= 0) & (score <= 1)):  # also catches NaN
+            raise ev.BenchError(f"{type(self).__name__} returned a score outside [0, 1]")
+        return score, decision.astype(np.uint8) if n else None
+
+
+_forked = None  # the Library that the scoring processes were forked with
+
+
+def _score_forked(x):
+    return _forked.score(x)
+
+
+@contextlib.contextmanager
+def scoring(det, jobs=JOBS):
+    """Yields waves -> [det.score(w)], in order. Clips are spread over forked
+    processes, so no two clips ever share the library's memory."""
+    global _forked
+    if jobs <= 1:
+        yield lambda waves: [det.score(x) for x in waves]
+        return
+    _forked = det
+    with concurrent.futures.ProcessPoolExecutor(jobs, multiprocessing.get_context("fork")) as pool:
+        try:
+            yield lambda waves: list(pool.map(_score_forked, waves))
+        except concurrent.futures.process.BrokenProcessPool:
+            raise ev.BenchError("a scoring process died: the library crashed?") from None
 
 
 def resolve(spec, tmp):
@@ -446,10 +504,10 @@ def run(args, tmp):
     systems = []
     for role, spec in [("baseline", args.baseline)] + [("candidate", c) for c in args.candidate]:
         path, name = resolve(spec, tmp)
-        det = Library(path)
-        scored = [ev.score_clip(det, x) for x in waves]
-        systems.append({"role": role, "name": name, "scores": [s for s, _, _ in scored],
-                        "native": [d for _, d, _ in scored]})
+        with scoring(Library(path)) as score:
+            scored = score(waves)
+        systems.append({"role": role, "name": name, "scores": [s for s, _ in scored],
+                        "native": [d for _, d in scored]})
 
     baseline, *candidates = systems
     _, result = outer_folds([baseline], labels, fold, args.select)

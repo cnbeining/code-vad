@@ -5,6 +5,9 @@
     .venv/bin/python eval/probes.py --candidate build/libcode_vad.so
     .venv/bin/python eval/probes.py --cached --candidate build/libcode_vad.so
 
+The vocoder re-synthesis is slow, so it is kept in
+/tmp/code_vad_probe_cache_<key>.npz. --no-cache synthesizes again and rewrites it.
+
 --cached compares with the stored results of 9e58bbe and fdff9d0 (LEDGER.md rows
 13 and 19) in eval/probe_baselines.json instead of running a baseline.
 
@@ -21,9 +24,15 @@ candidate was measured. A candidate "regresses" a number when it is worse than
 the baseline by more than the slack.
 """
 import argparse
+import concurrent.futures
+import hashlib
+import inspect
 import json
+import multiprocessing
+import os
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 import cv_dev as cv  # imports eval_vad first: thread and telemetry env
@@ -101,16 +110,58 @@ def synth(A, f0, res, mode, seed=0):
     return clip(out[ORDER:])
 
 
-# --- data ---------------------------------------------------------------------
-
 def clip(x):
     return np.clip(np.round(x), -32768, 32767).astype(np.int16)
 
 
+def resynthesize(x, k):
+    """{kind: signal} for clean clip number k, as long as the clip."""
+    A, f0, res = analyse(x)
+    out = {"whisper": synth(A, f0, res, mode="noise")}
+    for name, jitter in (("monotone0", 0.0), ("monotone1", 0.01)):
+        rng = np.random.default_rng(900 + k)
+        med = np.median(f0[f0 > 0])
+        flat = np.where(f0 > 0, med * (1 + jitter * rng.standard_normal(len(f0))), 0.0)
+        out[name] = synth(A, flat, res, "pulse")
+    return {name: np.r_[w, np.zeros(len(x) - len(w), np.int16)] for name, w in out.items()}
+
+
+def vocode(waves, digest, jobs, use_cache):
+    """resynthesize() of every clip, from the cache when it has this exact work.
+    The key covers the benchmark digest, the input audio, the code and numpy."""
+    key = hashlib.sha256(repr((digest, np.__version__, SR, HOP, WIN, ORDER)).encode())
+    for f in (levinson, analyse, synth, clip, resynthesize):
+        key.update(inspect.getsource(f).encode())
+    for x in waves:
+        key.update(repr((x.dtype.str, len(x))).encode() + x.tobytes())
+    path = Path(f"/tmp/code_vad_probe_cache_{key.hexdigest()[:16]}.npz")
+    names = ("whisper", "monotone0", "monotone1")
+    if use_cache:
+        try:
+            if path.stat().st_uid == os.getuid():  # /tmp is shared
+                with np.load(path) as z:
+                    return [{n: z[f"{n}_{k}"] for n in names} for k in range(len(waves))]
+        except FileNotFoundError:
+            pass
+        except (OSError, KeyError, ValueError, zipfile.BadZipFile) as e:
+            print(f"probe cache {path} unreadable ({e}): synthesizing again", file=sys.stderr)
+    with concurrent.futures.ProcessPoolExecutor(jobs, multiprocessing.get_context("fork")) as pool:
+        out = list(pool.map(resynthesize, waves, range(len(waves))))
+    try:  # renamed into place, so a concurrent run never loads half a file
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as f:
+            np.savez(f, **{f"{n}_{k}": w for k, clips in enumerate(out) for n, w in clips.items()})
+        os.replace(f.name, path)
+    except OSError as e:
+        print(f"probe cache {path} not written: {e}", file=sys.stderr)
+    return out
+
+
+# --- data ---------------------------------------------------------------------
+
 class Data:
     """Verified dev audio and the signals every system is probed with."""
 
-    def __init__(self, bench):
+    def __init__(self, bench, jobs=cv.JOBS, use_cache=True):
         sums, self.digest = ev.verify_bench(bench, "manifest_dev.jsonl", ev.collect_pins(None), False)
         self.recs = ev.load_manifest(bench, sums, "dev")
         self.waves = [ev.load_wav(ev.read_verified(bench, sums, r["wav_path"]), r) for r in self.recs]
@@ -124,20 +175,10 @@ class Data:
                 g = r["subcategory"].split("_")[0]
             self.groups.setdefault(g, []).append(i)
         self.clean = self.groups["clean_speech"]
-        lpc = [analyse(self.waves[i]) for i in self.clean]
-        self.vocoded = {"original": [self.waves[i] for i in self.clean],
-                        "whisper": [synth(*a, mode="noise") for a in lpc]}
-        for name, jitter in (("monotone0", 0.0), ("monotone1", 0.01)):
-            out = []
-            for k, (A, f0, res) in enumerate(lpc):
-                rng = np.random.default_rng(900 + k)
-                med = np.median(f0[f0 > 0])
-                flat = np.where(f0 > 0, med * (1 + jitter * rng.standard_normal(len(f0))), 0.0)
-                out.append(synth(A, flat, res, "pulse"))
-            self.vocoded[name] = out
-        for name, ws in self.vocoded.items():
-            self.vocoded[name] = [np.r_[w, np.zeros(len(self.waves[i]) - len(w), np.int16)]
-                                  for w, i in zip(ws, self.clean)]
+        clean = [self.waves[i] for i in self.clean]
+        made = vocode(clean, self.digest, jobs, use_cache)
+        self.vocoded = {"original": clean,
+                        **{n: [m[n] for m in made] for n in ("whisper", "monotone0", "monotone1")}}
         pads = []
         for i in self.groups["steady_noise"]:
             lead = self.recs[i]["speech_us"][0][0] // 1000 * 16
@@ -166,12 +207,13 @@ def noisy(x, lab, snr, seed):
 
 # --- probes -------------------------------------------------------------------
 
-def probe(det, d):
-    """{name: (value, direction, slack)} for one detector."""
+def probe(det, d, score=None):
+    """{name: (value, direction, slack)} for one detector. score, as cv_dev.scoring
+    yields it, replaces the official frame-by-frame scorer."""
     out = {}
 
     def run(ws):
-        got = [ev.score_clip(det, w) for w in ws]
+        got = score(ws) if score else [ev.score_clip(det, w) for w in ws]
         return [g[0] for g in got], [g[1].astype(bool) for g in got]
 
     def put(name, value, better, slack):
@@ -314,15 +356,20 @@ def main(argv=None):
                     help="compare with eval/probe_baselines.json, not with --baseline")
     ap.add_argument("--bench-dir", type=Path, default=Path(ev.DEFAULT_BENCH))
     ap.add_argument("--out-json", type=Path)
+    ap.add_argument("--jobs", type=int, default=cv.JOBS, help="processes (default %(default)s)")
+    ap.add_argument("--no-cache", action="store_true",
+                    help="synthesize the vocoder signals again and rewrite the cache")
     args = ap.parse_args(argv)
     try:
         with tempfile.TemporaryDirectory(prefix="probes-") as tmp:
-            data = Data(args.bench_dir.resolve())
+            data = Data(args.bench_dir.resolve(), max(args.jobs, 1), not args.no_cache)
             systems = cached() if args.cached else []
             n_base = len(systems) or 1
             for spec in ([] if args.cached else [args.baseline]) + args.candidate:
                 path, name = cv.resolve(spec, tmp)
-                systems.append((name, probe(cv.Library(path), data)))
+                det = cv.Library(path)
+                with cv.scoring(det, args.jobs) as score:
+                    systems.append((name, probe(det, data, score)))
     except (ev.BenchError, ev.dets.DetectorError) as e:
         print(f"ABORT: {e}", file=sys.stderr)
         return 2
