@@ -2,6 +2,8 @@
 
 #include "l2/pitch.h"
 
+/* CV_LAG_* and these are tunable. The 1e-20 below only guards 0/0: it must stay
+ * far under any real bin power so that whitening does not depend on level. */
 #define BIN_LO 2            /* 62.5 Hz */
 #define BIN_HI CV_BIN(3000) /* exclusive */
 #define ENV_HALF 8          /* envelope half width, +-250 Hz */
@@ -27,7 +29,7 @@ static void whiten(const float power[CV_BINS], float sym[CV_WIN])
         for (i = lo; i <= hi; i++)
             env += power[i];
         sym[k] = sym[CV_WIN - k] =
-            power[k] / (env / (float)(hi - lo + 1) + 1e-12f);
+            power[k] / (env / (float)(hi - lo + 1) + 1e-20f);
     }
 }
 

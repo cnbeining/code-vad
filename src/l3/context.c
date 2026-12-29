@@ -1,7 +1,8 @@
 #include "l0/mathx.h"
 #include "l3/context.h"
 
-/* Sound is "present" once the evidence passes about 0.5. */
+/* Every constant here is tunable: chosen with the dev split in Phase 1. */
+/* Sound is "present" once the evidence passes about 0.5; none at all, none. */
 #define PRESENCE_SLOPE 3.0f
 #define PRESENCE_MID 0.5f
 /* Per-frame rates at full presence. */
@@ -29,10 +30,22 @@ void cv_context_reset(cv_context *c)
     c->held = 0.0f;
 }
 
+/* A logistic in the evidence, shifted and rescaled so that it is exactly 0 at
+ * llr <= 0: quiet frames must not teach the context anything. */
+static float presence(float llr)
+{
+    float evidence = cv_evidence(llr), none, q;
+    if (evidence <= 0.0f)
+        return 0.0f;
+    none = cv_logistic(-PRESENCE_SLOPE * PRESENCE_MID);
+    q = cv_logistic(PRESENCE_SLOPE * (evidence - PRESENCE_MID));
+    return q > none ? (q - none) / (1.0f - none) : 0.0f;
+}
+
 void cv_context_update(cv_context *c, float llr, const cv_pitch *pitch,
                        const cv_spectral *spectral)
 {
-    float q = cv_logistic(PRESENCE_SLOPE * (cv_evidence(llr) - PRESENCE_MID));
+    float q = presence(llr);
     float relax = RELAX * (1.0f - q);
     float glide = pitch->glide ? 1.0f : 0.0f;
     float flux = spectral->flux_db < FLUX_MAX ? spectral->flux_db : FLUX_MAX;

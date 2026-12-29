@@ -3,7 +3,7 @@
 Streaming 16 kHz voice activity detector in pure C99 DSP. ABI: `include/code_vad.h`.
 
 ## Commands
-- `make check`: DSM check + negative control, ASan/UBSan and zero-alloc invariants, release size.
+- `make check`: DSM check + negative control, ASan/UBSan and zero-alloc invariants, regression tests, release size.
 - `eval/setup_venv.sh`: build `.venv` with the baseline VADs.
 - `make size && .venv/bin/python eval/smoke_baselines.py`: baseline smoke test.
 
@@ -14,8 +14,11 @@ Streaming 16 kHz voice activity detector in pure C99 DSP. ABI: `include/code_vad
   (`src/l0`..`src/l6`). A file includes only its own header and lower layers, so
   never a sibling in the same layer: zero L2-to-L2 coupling. Only `l6` includes
   `code_vad.h`. `make check-dsm` enforces this.
-  - l0 types/ringbuf/math, l1 front-end, l2 independent features, l3 noise floor,
-    l4 pure frame scorer, l5 temporal state machine, l6 C ABI.
+  - l0 types/FFT/math, l1 front-end, l2 independent features (pitch, spectral),
+    l3 adaptive state (`noise_floor`, `context`), l4 pure frame scorer,
+    l5 temporal state machine, l6 C ABI.
+  - The two l3 files do not include each other; each consumes only l0-l2, and
+    l6 passes the likelihood ratio from one to the other.
 - **Anti-tamper firewall.** `/home/beining/data/vad-bench` is external and
   read-only once frozen. Verify its SHA-256 before every eval. The `holdout`
   split is locked: never tune or iterate on it.

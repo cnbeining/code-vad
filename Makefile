@@ -13,8 +13,8 @@ OBJS := $(SRCS:src/%.c=$(BUILD)/rel/%.o)
 LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so
 
-.PHONY: all lib check check-dsm check-dsm-negative test-invariants size bench-rtf \
-        check-eval clean
+.PHONY: all lib check check-dsm check-dsm-negative test-invariants \
+        test-regressions size bench-rtf check-eval clean
 
 all: lib
 lib: $(LIB_A) $(LIB_SO)
@@ -30,7 +30,7 @@ $(LIB_A): $(OBJS)
 $(LIB_SO): $(OBJS)
 	$(CC) -shared -o $@ $^ -lm
 
-check: test-invariants
+check: test-invariants test-regressions
 
 # The DSM check preprocesses with the release compile's CC and flags. DSM_ROOT
 # points it at a scratch copy for the negative controls.
@@ -82,6 +82,13 @@ test-invariants: check-dsm check-dsm-negative $(BUILD)/test_invariants_san $(BUI
 	$(BUILD)/test_invariants_san
 	$(BUILD)/test_invariants_alloc
 	@$(MAKE) --no-print-directory size
+
+$(BUILD)/test_regressions_san: tests/test_regressions.c $(SRCS) $(HDRS)
+	@mkdir -p $(@D)
+	$(CC) $(SAN) tests/test_regressions.c $(SRCS) -o $@ -lm
+
+test-regressions: $(BUILD)/test_regressions_san
+	$(BUILD)/test_regressions_san
 
 size: lib
 	@echo "release -O3 .text+.rodata (bytes):"

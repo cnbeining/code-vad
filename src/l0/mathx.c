@@ -4,7 +4,7 @@
 
 float cv_power_db(float power)
 {
-    return 10.0f * log10f(power + 1e-10f);
+    return 10.0f * log10f(power + 1e-15f);
 }
 
 float cv_logistic(float x)

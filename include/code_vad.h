@@ -1,4 +1,5 @@
-/* code-vad: pure-DSP streaming voice activity detector, 16 kHz mono PCM16. */
+/* code-vad: pure-DSP streaming voice activity detector, 16 kHz mono PCM16.
+ * Tested with speech from about -72 to -20 dBFS RMS. */
 #ifndef CODE_VAD_H
 #define CODE_VAD_H
 

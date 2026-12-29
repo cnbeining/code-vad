@@ -3,7 +3,8 @@
 #include "l0/mathx.h"
 #include "l4/scorer.h"
 
-/* Log-odds per unit of each cue. Positive argues for speech. */
+/* Log-odds per unit of each cue. Positive argues for speech. All tunable:
+ * chosen with the dev split in Phase 1. */
 #define W_EVIDENCE 0.9f   /* log likelihood ratio over the noise */
 #define W_GLIDE 11.0f     /* recent pitch keeps moving */
 #define W_VARIATION 14.0f /* recent voicing comes and goes */

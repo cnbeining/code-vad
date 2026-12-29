@@ -4,9 +4,16 @@
 #include "l0/mathx.h"
 #include "l3/noise_floor.h"
 
+/* Fixed design constants: set by the signal format or on synthetic signals,
+ * never on the dev split. */
 #define WARMUP 2           /* frames while the analysis window is mostly empty */
-#define BOOTSTRAP 20       /* frames averaged into the first noise estimate */
-#define NOISE_MIN 3e-9f    /* about -85 dBFS per band */
+#define NOISE_MIN 1e-12f   /* about -120 dBFS per band: int16 rounding noise */
+#define SILENT 1e-11f      /* frame power of digital silence: 0.1 LSB RMS */
+#define VOICED 0.4f        /* pure noise exceeds it one frame in a hundred */
+#define VOICED_HEADROOM 10.0f /* a voiced start is taken as 10 dB above noise */
+#define START_SPREAD 2.0f  /* median mean/minimum of 200 ms of noise is 1.85 */
+/* Tunable: chosen with the dev split in Phase 1. */
+#define BOOTSTRAP 20       /* unvoiced frames that settle the first estimate */
 #define SMOOTHING 0.5f     /* of band power, before the minimum search */
 #define NOISE_KEEP 0.98f   /* noise recursion when speech is absent */
 #define MIN_BIAS 1.5f      /* mean / minimum of the smoothed noise power */
@@ -31,18 +38,31 @@ static float window_minimum(const cv_noise_floor *nf, int b)
     return m;
 }
 
-/* One band: its log likelihood ratio, then the noise update. */
-static float update_band(cv_noise_floor *nf, int b, float p, int k)
+/* The startup estimate for band b: the mean of the unvoiced frames, held near
+ * the quietest frame so far; before any unvoiced frame, well below it. */
+static float first_estimate(const cv_noise_floor *nf, int b)
+{
+    float quietest = window_minimum(nf, b), most;
+    if (!nf->unvoiced)
+        return quietest / VOICED_HEADROOM;
+    most = START_SPREAD * quietest;
+    return nf->mean[b] < most ? nf->mean[b] : most;
+}
+
+/* One band: its log likelihood ratio, then the noise update. `starting` is set
+ * until the first estimate has settled; `learn` if this frame goes into it. */
+static float update_band(cv_noise_floor *nf, int b, float p, int starting,
+                         int learn)
 {
     float gamma, xi, gain, llr, keep, low;
 
-    if (k == 0)
-        nf->smooth[b] = nf->current[b] = nf->noise[b] = p;
     nf->smooth[b] = SMOOTHING * nf->smooth[b] + (1.0f - SMOOTHING) * p;
     if (nf->smooth[b] < nf->current[b])
         nf->current[b] = nf->smooth[b];
-    if (k < BOOTSTRAP)
-        nf->noise[b] += (p - nf->noise[b]) / (float)(k + 1);
+    if (learn)
+        nf->mean[b] += (p - nf->mean[b]) / (float)nf->unvoiced;
+    if (starting)
+        nf->noise[b] = first_estimate(nf, b);
     if (nf->noise[b] < NOISE_MIN)
         nf->noise[b] = NOISE_MIN;
 
@@ -56,7 +76,7 @@ static float update_band(cv_noise_floor *nf, int b, float p, int k)
     llr = llr > LLR_MAX ? LLR_MAX : llr;
     nf->clean[b] = gamma * gain * gain;
 
-    if (k >= BOOTSTRAP) {
+    if (!starting) {
         /* Adapt where speech is improbable. */
         keep = NOISE_KEEP + (1.0f - NOISE_KEEP) *
                                 cv_logistic(2.0f * (llr - PRESENT_LLR));
@@ -72,18 +92,37 @@ static float update_band(cv_noise_floor *nf, int b, float p, int k)
     return llr;
 }
 
-float cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS])
+float cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
+                            const cv_pitch *pitch)
 {
-    float sum = 0.0f;
-    int b, k = nf->frames - WARMUP;
+    float sum = 0.0f, total = 0.0f;
+    int b, starting, learn;
 
-    if (nf->frames < WARMUP + BOOTSTRAP)
-        nf->frames++;
-    if (k < 0)
+    for (b = 0; b < CV_BANDS; b++)
+        total += band[b];
+    starting = nf->unvoiced < BOOTSTRAP && nf->filled < CV_MIN_SUBWINDOWS;
+    /* Digital silence says nothing about the noise. Before the first estimate
+     * has settled, it means the stream has not really begun: start over. */
+    if (starting && total < SILENT) {
+        cv_noise_floor_reset(nf);
         return 0.0f;
+    }
+    if (nf->frames < WARMUP) {
+        nf->frames++;
+        return 0.0f;
+    }
+    if (nf->frames == WARMUP) { /* first frame with a usable window */
+        nf->frames++;
+        memcpy(nf->smooth, band, sizeof(nf->smooth));
+        memcpy(nf->current, band, sizeof(nf->current));
+    }
+
+    /* Voiced: more harmonic than noise gets, or continuing a pitch. */
+    learn = starting && pitch->voicing < VOICED && !pitch->glide && !pitch->held;
+    nf->unvoiced += learn;
 
     for (b = 0; b < CV_BANDS; b++) {
-        float llr = update_band(nf, b, band[b], k);
+        float llr = update_band(nf, b, band[b], starting, learn);
         if (b >= CV_LLR_BAND_LO && b < CV_LLR_BAND_HI)
             sum += llr;
     }

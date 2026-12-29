@@ -4,6 +4,7 @@
 #include "l0/mathx.h"
 #include "l2/spectral.h"
 
+/* Tunable. */
 #define BLOCK 16     /* 500 Hz */
 #define FLUX_LAG 1   /* frames */
 #define KEEP_LAG 11  /* frames */

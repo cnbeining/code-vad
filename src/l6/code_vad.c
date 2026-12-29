@@ -86,7 +86,7 @@ float code_vad_push_frame(code_vad *vad,
     cv_frontend_run(&vad->frontend, frame, &spectrum);
     cv_pitch_run(&vad->pitch, &vad->frontend.fft, spectrum.power, &pitch);
     cv_spectral_run(&vad->spectral, spectrum.power, &spectral);
-    llr = cv_noise_floor_update(&vad->noise, spectrum.band);
+    llr = cv_noise_floor_update(&vad->noise, spectrum.band, &pitch);
     cv_context_update(&vad->context, llr, &pitch, &spectral);
     score = cv_score(llr, &vad->context);
     prob = cv_temporal_update(&vad->temporal, score, llr, &decision);

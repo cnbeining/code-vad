@@ -3,6 +3,7 @@
 #include "l0/mathx.h"
 #include "l5/temporal.h"
 
+/* Every constant here is tunable: chosen with the dev split in Phase 1. */
 /* Envelope of the evidence: instant rise, hold, then exponential release. */
 #define ENV_SLOPE 4.0f
 #define ENV_MID 0.6f
