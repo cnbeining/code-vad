@@ -1,0 +1,11 @@
+# Complete pinned set (Python 3.13, linux x86_64). Install with --no-deps, or
+# run eval/setup_venv.sh. silero-vad declares torch; we run its ONNX files with
+# onnxruntime only, so `pip check` reports torch as missing.
+flatbuffers==26.12.11
+numpy==2.6.0
+onnxruntime==1.32.0
+packaging==26.4
+protobuf==7.37.1
+silero-vad==6.3
+ten_vad==1.0.6.10
+webrtcvad-wheels==2.0.14.post1
