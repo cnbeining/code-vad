@@ -13,7 +13,7 @@ OBJS := $(SRCS:src/%.c=$(BUILD)/rel/%.o)
 LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so
 
-.PHONY: all lib check check-dsm check-dsm-negative test-invariants size clean
+.PHONY: all lib check check-dsm check-dsm-negative test-invariants size bench-rtf clean
 
 all: lib
 lib: $(LIB_A) $(LIB_SO)
@@ -63,6 +63,15 @@ size: lib
 	  END {printf "  libcode_vad.a  %5d (%.2f KiB)\n", t, t / 1024}'
 	@strip -o $(BUILD)/libcode_vad.stripped.so $(LIB_SO)
 	@stat -c 'libcode_vad.so stripped file: %s bytes' $(BUILD)/libcode_vad.stripped.so
+
+# Pure-C RTF. BENCH_ARGS takes WAV files or directories (default: synthetic).
+$(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(HDRS)
+	$(CC) $(WARN) -O3 -Iinclude $(CFLAGS) \
+	  -DCV_CODE_RODATA_BYTES=$$(size -A $(LIB_A) | awk '$$1 ~ /^\.(text|rodata)/ {n += $$2} END {print n}') \
+	  $< $(LIB_A) -o $@ -lm
+
+bench-rtf: $(BUILD)/bench_rtf
+	$(BUILD)/bench_rtf $(BENCH_ARGS)
 
 clean:
 	rm -rf $(BUILD)

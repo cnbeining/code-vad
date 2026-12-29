@@ -10,8 +10,6 @@ import os
 # Set before any import. onnxruntime 1.32 otherwise sends telemetry to Microsoft.
 os.environ.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", ORT_DISABLE_TELEMETRY="1")
 
-import ctypes
-import importlib.util
 import sys
 import time
 from importlib.metadata import version
@@ -19,121 +17,11 @@ from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
-import webrtcvad
 
-ROOT = Path(__file__).resolve().parent.parent
-SR = 16000
+# The wrappers live in detectors.py so eval_vad.py runs the same code.
+from detectors import ROOT, SR, CodeVad, Silero, Ten, WebRTC, pkg_dir, synth
+
 SECONDS = 5
-
-
-def pkg_dir(name):
-    return Path(importlib.util.find_spec(name).origin).parent
-
-
-def kib(*paths):
-    return sum(p.stat().st_size for p in paths) / 1024
-
-
-class Silero:
-    """ONNX model driven directly (no torch): 512 new + 64 context samples."""
-    hop = 512
-
-    def __init__(self, path):
-        opts = ort.SessionOptions()
-        opts.intra_op_num_threads = opts.inter_op_num_threads = 1
-        self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
-        self.model_kib = kib(path)
-        # The C runtime a native deployment would ship, next to the model.
-        self.lib_kib = kib(*(pkg_dir("onnxruntime") / "capi").glob("libonnxruntime.so.*"))
-        self.reset()
-
-    def reset(self):
-        self.state = np.zeros((2, 1, 128), np.float32)
-        self.context = np.zeros((1, 64), np.float32)
-
-    def __call__(self, frame):
-        x = np.concatenate([self.context, frame[None].astype(np.float32) / 32768], axis=1)
-        out, self.state = self.session.run(
-            None, {"input": x, "state": self.state, "sr": np.array(SR, np.int64)})
-        self.context = x[:, -64:]
-        return float(out[0, 0])
-
-
-class Ten:
-    def __init__(self, hop):
-        for name in ("libunwind", "libc++abi", "libc++"):  # dependency order
-            local = ROOT / ".venv" / "native" / f"{name}.so.1"
-            if local.exists():
-                ctypes.CDLL(str(local), mode=ctypes.RTLD_GLOBAL)
-        from ten_vad import TenVad
-        self.cls, self.hop = TenVad, hop
-        self.model_kib = None  # weights are inside the library
-        self.lib_kib = kib(pkg_dir("ten_vad") / "lib/Linux/x64/libten_vad.so")
-        self.reset()
-        get_version = self.vad.vad_library.ten_vad_get_version
-        get_version.restype = ctypes.c_char_p
-        self.lib_version = get_version().decode()
-
-    def reset(self):  # the API has no reset; recreate the handle
-        self.vad = self.cls(hop_size=self.hop, threshold=0.5)
-
-    def __call__(self, frame):
-        return self.vad.process(frame)[0]
-
-
-class WebRTC:
-    hop = 160
-
-    def __init__(self, mode):
-        self.mode = mode
-        self.model_kib = None
-        self.lib_kib = kib(*Path(webrtcvad.__file__).parent.glob("_webrtcvad*.so"))
-        self.reset()
-
-    def reset(self):
-        self.vad = webrtcvad.Vad(self.mode)
-
-    def __call__(self, frame):
-        return float(self.vad.is_speech(frame.tobytes(), SR))
-
-
-class CodeVad:
-    hop = 160
-
-    def __init__(self):
-        lib = ctypes.CDLL(str(ROOT / "build/libcode_vad.so"))
-        lib.code_vad_create.restype = ctypes.c_void_p
-        lib.code_vad_destroy.argtypes = lib.code_vad_reset.argtypes = [ctypes.c_void_p]
-        lib.code_vad_push_frame.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
-        lib.code_vad_push_frame.restype = ctypes.c_float
-        self.lib, self.handle = lib, lib.code_vad_create()
-        self.model_kib = None
-        self.lib_kib = kib(ROOT / "build/libcode_vad.stripped.so")
-
-    def __del__(self):
-        self.lib.code_vad_destroy(self.handle)
-
-    def reset(self):
-        self.lib.code_vad_reset(self.handle)
-
-    def __call__(self, frame):
-        return self.lib.code_vad_push_frame(self.handle, frame.ctypes.data, None)
-
-
-def synth():
-    """1.5 s faint noise, 2 s speech-band harmonic+noise burst, 1.5 s faint noise."""
-    rng = np.random.default_rng(0)
-    t = np.arange(SR * SECONDS) / SR
-    x = 10 * rng.standard_normal(t.size)
-    burst = (t >= 1.5) & (t < 3.5)
-    tb = t[burst]
-    voiced = sum(
-        sum(1 / (1 + ((k * 120 - f) / 120) ** 2) for f in (700, 1200, 2600))
-        * np.sin(2 * np.pi * k * 120 * tb)
-        for k in range(3, 29))  # 360..3360 Hz
-    voiced = voiced / np.abs(voiced).max() + 0.05 * rng.standard_normal(tb.size)
-    x[burst] += 9000 * voiced * (0.6 - 0.4 * np.cos(2 * np.pi * 4 * tb))
-    return np.clip(np.round(x), -32768, 32767).astype(np.int16)
 
 
 def frames(x, hop):
@@ -213,7 +101,7 @@ def main():
     rows, failed = [], []
     for name, ver, make in specs:
         try:
-            rows.append((name, ver, check(make, synth())))
+            rows.append((name, ver, check(make, synth(SECONDS))))
         except Exception as e:  # report every baseline, then exit non-zero
             failed.append(f"{name}: {type(e).__name__}: {e}")
 
