@@ -73,12 +73,10 @@ class Silero(Detector):
 
 class Ten(Detector):
     def __init__(self, hop):
-        self.runtime_paths = []  # the libc++ this venv supplies, if it has to
         for name in ("libunwind", "libc++abi", "libc++"):  # dependency order
             local = ROOT / ".venv" / "native" / f"{name}.so.1"
             if local.exists():
                 ctypes.CDLL(str(local), mode=ctypes.RTLD_GLOBAL)
-                self.runtime_paths.append(local.resolve())
         from ten_vad import TenVad
         self.cls, self.hop = TenVad, hop
         self.lib_path = pkg_dir("ten_vad") / "lib/Linux/x64/libten_vad.so"

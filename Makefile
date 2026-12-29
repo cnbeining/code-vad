@@ -21,7 +21,7 @@ lib: $(LIB_A) $(LIB_SO)
 
 $(BUILD)/rel/%.o: src/%.c $(HDRS)
 	@mkdir -p $(@D)
-	$(CC) $(REL) $(CFLAGS) -c $< -o $@
+	$(CC) $(REL) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
 $(LIB_A): $(OBJS)
 	rm -f $@
@@ -32,8 +32,14 @@ $(LIB_SO): $(OBJS)
 
 check: test-invariants
 
+# The DSM check preprocesses with the release compile's CC and flags. DSM_ROOT
+# points it at a scratch copy for the negative controls.
+DSM_ROOT :=
+check-dsm check-dsm-negative: export CC := $(CC)
+check-dsm check-dsm-negative: export DSM_FLAGS = $(REL) $(CPPFLAGS) $(CFLAGS)
+
 check-dsm:
-	CC="$(CC)" $(PYTHON) tools/check_dsm.py
+	$(PYTHON) tools/check_dsm.py $(DSM_ROOT)
 
 # Negative controls: each form of an l2 -> l2 include, alone in a scratch copy,
 # must be rejected. Plain, line-spliced, angle-bracket, a digraph only the
@@ -44,10 +50,24 @@ check-dsm-negative:
 	@for inc in '#include "l2/energy.h"' '#inc\\\nlude "l2/energy.h"' '#include <l2/energy.h>' \
 	   '%%:include "l2/energy.h"' '#if 0\n#include "l2/energy.h"\n#endif'; do \
 	  printf "$$inc\n" > $(BUILD)/dsm_neg/src/l2/zz_coupled.c; \
-	  out=$$(CC="$(CC)" $(PYTHON) tools/check_dsm.py $(BUILD)/dsm_neg); rc=$$?; echo "$$out"; \
+	  out=$$($(PYTHON) tools/check_dsm.py $(BUILD)/dsm_neg); rc=$$?; echo "$$out"; \
 	  test $$rc -eq 1 && echo "$$out" | grep -q 'zz_coupled.c: l2 must not include l2' || exit 1; \
 	  printf 'PASS 5 DSM checker rejects l2 -> l2 (exit %s): %s\n' $$rc "$$inc"; \
 	done
+	@# Build flags: each tree passes without the flag and fails with it.
+	@mkdir -p $(BUILD)/dsm_neg/extra
+	@echo '#include "l2/energy.h"' > $(BUILD)/dsm_neg/extra/zz_extra.h
+	@neg() { printf "$$3\n" > $(BUILD)/dsm_neg/src/l2/zz_coupled.c; \
+	  $(MAKE) -s --no-print-directory check-dsm DSM_ROOT=$(BUILD)/dsm_neg CPPFLAGS= CFLAGS= \
+	    >/dev/null || return 1; \
+	  out=$$($(MAKE) -s --no-print-directory check-dsm DSM_ROOT=$(BUILD)/dsm_neg CPPFLAGS= CFLAGS= \
+	    "$$1=$$2" 2>/dev/null) && return 1; \
+	  echo "$$out" | grep -q 'zz_coupled.c: l2 must not include l2' && \
+	  echo "PASS 5 DSM checker honours $$1='$$2'"; }; \
+	neg CFLAGS -DDSM_NEG '#ifdef DSM_NEG\n%%:include "l2/energy.h"\n#endif' && \
+	neg CFLAGS -Iextra '#if __has_include(<zz_extra.h>)\n#include <zz_extra.h>\n#endif' && \
+	neg CFLAGS '-include l2/energy.h' 'typedef int zz;' && \
+	neg CPPFLAGS -DDSM_NEG '#ifdef DSM_NEG\n%%:include "l2/energy.h"\n#endif'
 	@rm -rf $(BUILD)/dsm_neg
 
 $(BUILD)/test_invariants_san: tests/test_invariants.c $(SRCS) $(HDRS)

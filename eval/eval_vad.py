@@ -8,7 +8,7 @@ Firewall
   SHA256SUMS must hash to the pinned digest (eval/vad_bench.sha256, and
   --expected-sha256sums-digest if given) before it is parsed. With no pin the
   run aborts unless --allow-unpinned-bench (synthetic self-tests only) is given;
-  that flag never excuses a mismatch. Every listed file is then hashed. Symlinks
+  that flag never excuses a mismatch and is refused on the default benchmark. Every listed file is then hashed. Symlinks
   inside the benchmark are refused.
 
 Timeline
@@ -55,9 +55,11 @@ RTF
   build/bench_rtf, which is fed the same verified audio on stdin.
 
 binary_KB
-  Stripped shared library plus model file, the same way for every detector.
-  Silero's includes ONNX Runtime; TEN's leaves out the libc++ it needs; code_vad
-  also reports the .text+.rodata of libcode_vad.a.
+  core + runtime, libraries measured stripped. core is the detector: its shared
+  library, or Silero's model file. runtime is every non-system library it needs:
+  ONNX Runtime for Silero, libc++, libc++abi and libunwind for TEN. System means
+  glibc, the loader, libgcc_s and libstdc++. code_vad also reports the
+  .text+.rodata of libcode_vad.a.
 
 --check-causality is a self-test on a synthetic signal; it reads no benchmark.
 """
@@ -90,6 +92,8 @@ HOP = 160
 HOP_US = 10_000
 DEFAULT_BENCH = "/home/beining/data/vad-bench"
 PIN_FILE = ROOT / "eval/vad_bench.sha256"
+SYSTEM_LIBS = ("ld-linux", "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so",
+               "libgcc_s.so", "libstdc++.so")
 MISS_PERCENTS = (1, 5)
 ONSET_QUIET_US = OFFSET_QUIET_US = 200_000
 ONSET_WINDOW_US = 1_000_000
@@ -161,6 +165,9 @@ def read_bytes(bench, rel):
 def verify_bench(bench, manifest_name, pins, allow_unpinned):
     """Check SHA256SUMS against the pins, then every file it lists, before
     anything else is parsed. Returns ({path: sha256}, digest of SHA256SUMS)."""
+    if allow_unpinned and bench.is_relative_to(Path(DEFAULT_BENCH).resolve()):
+        raise BenchError("--allow-unpinned-bench is for synthetic test directories; it is "
+                         f"refused on {DEFAULT_BENCH}")
     raw = read_bytes(bench, "SHA256SUMS")
     digest = hashlib.sha256(raw).hexdigest()
     for source, want in pins.items():
@@ -424,6 +431,8 @@ def lag_stats(events, other_statuses):
         "median_ms": float(np.median(lags)) if lags else None,
         "p90_ms": float(np.percentile(lags, 90)) if lags else None,
         "valid_ratio": len(lags) / n if n else None,
+        **{f"{name}_count": sum(s == status for s, _ in events)
+           for name, status in other_statuses},
         **{f"{name}_rate": sum(s == status for s, _ in events) / n if n else None
            for name, status in other_statuses},
     }
@@ -532,21 +541,44 @@ def stripped_kib(path):
         return out.stat().st_size / 1024
 
 
+def runtime_libs(library):
+    """{name: path} of what `library` needs, transitively, beyond SYSTEM_LIBS.
+    Paths are those this process loaded, so construct the detector first."""
+    maps = Path("/proc/self/maps").read_text().splitlines()
+    loaded = sorted({Path(line.split(maxsplit=5)[5]) for line in maps if "/" in line})
+    found, todo = {}, [library]
+    while todo:
+        dynamic = subprocess.run(["readelf", "-d", str(todo.pop())], capture_output=True,
+                                 text=True, check=True).stdout
+        for need in re.findall(r"\(NEEDED\).*\[(.+)\]", dynamic):
+            if need.startswith(SYSTEM_LIBS) or need in found:
+                continue
+            paths = [p for p in loaded if p.name == need or p.name.startswith(need + ".")]
+            if not paths:  # never report a footprint with a piece missing
+                raise BenchError(f"cannot size {need}, needed by {library.name}: not loaded")
+            found[need] = paths[0]
+            todo.append(paths[0])
+    return found
+
+
 def sizes(name, det):
-    lib, model = stripped_kib(det.lib_path), det.model_kib
-    out = {"binary_kib": lib + (model or 0), "stripped_lib_kib": lib, "model_kib": model}
+    """core (the detector itself) + runtime (the non-system code it needs)."""
+    library = det.lib_path
+    runtime = {need: stripped_kib(p) for need, p in runtime_libs(library).items()}
+    if det.model_kib is None:
+        core = {library.name: stripped_kib(library)}
+    else:  # Silero: the model is the detector, ONNX Runtime executes it
+        core = {"model": det.model_kib}
+        runtime[library.name] = stripped_kib(library)
+    core_kib, runtime_kib = sum(core.values()), sum(runtime.values())
+    out = {"binary_kib": core_kib + runtime_kib, "core_kib": core_kib,
+           "runtime_kib": runtime_kib, "core": core, "runtime": runtime}
+    note = f"core {core_kib:.2f} KiB ({', '.join(core)}) + runtime {runtime_kib:.2f} KiB"
+    if runtime:
+        note += f" ({', '.join(runtime)})"
     if name == "code_vad":
         out["text_rodata_kib"] = code_rodata_kib()
-        note = f".text+.rodata={out['text_rodata_kib']:.2f} KiB, stripped .so={lib:.2f} KiB"
-    elif isinstance(det, dets.Ten):
-        runtime = sum(stripped_kib(p) for p in det.runtime_paths)
-        out["excluded_libcxx_kib"] = runtime or None
-        note = ("stripped libten_vad.so; NOT counted: its libc++ runtime dependency "
-                "(libc++, libc++abi, libunwind" + (f": {runtime:.0f} KiB)" if runtime else ")"))
-    elif isinstance(det, dets.Silero):
-        note = f"ONNX Runtime {lib:.0f} KiB + model {model:.0f} KiB"
-    else:
-        note = "stripped CPython extension, binding code included"
+        note += f"; libcode_vad.a .text+.rodata={out['text_rodata_kib']:.2f} KiB"
     out["size_note"] = note
     return out
 
@@ -696,7 +728,7 @@ def print_report(report):
                  "decision miss", "onset", "pre-trig", "offset", "RTF (py)", "c_rtf (pure C)",
                  "binary_KB"], rows))
     print("\nRTF (py) compares detectors; c_rtf is native code with no wrapper and does not. "
-          "binary_KB = stripped library + model:")
+          "binary_KB = core + non-system runtime, stripped:")
     for name, d in res.items():
         print(f"- {name}: {d['size_note']}")
 
@@ -756,9 +788,13 @@ def ledger_rows(report):
         notes.append(d["size_note"])
         if d["kind"] == "binary":
             notes.append(f"fixed point FA={g['native']['fa']:.4f} miss={g['native']['miss']:.4f}")
-        elif "native" in g["lag"]:
-            notes.append(f"native onset={lag_cell(g, 'native', 'onset')} "
-                         f"offset={lag_cell(g, 'native', 'offset')} ms")
+        for kind, lag in g["lag"].items():
+            on, off = lag["onset"], lag["offset"]
+            notes.append(f"{kind} onset {lag_cell(g, kind, 'onset')} missed={on['miss_count']} "
+                         f"pre_triggered={on['pre_trigger_count']}")
+            notes.append(f"{kind} offset {lag_cell(g, kind, 'offset')} "
+                         f"inactive={off['inactive_at_end_count']} "
+                         f"unreleased={off['unreleased_count']}")
         row += 1
         cells = [row, datetime.date.today().isoformat(), git_commit(),
                  f"{name} ({d['version']})", global_fa_cell(g, g, 1), global_fa_cell(g, g, 5),

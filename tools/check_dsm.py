@@ -5,8 +5,9 @@ Edges only ever go down, so the graph cannot contain a cycle.
 
 Two passes, because each sees what the other cannot:
   text      every #include in every #if branch, after joining spliced lines
-  compiler  `cc -M` with the Makefile's flags: whatever really gets included,
-            however it is spelled (digraphs, trigraphs, macros)
+  compiler  `cc -M` with the release compile's CC and flags (DSM_FLAGS, set by
+            the Makefile from REL, CPPFLAGS and CFLAGS): whatever really gets
+            included, however it is spelled or forced (digraphs, macros, -include)
 Usage: check_dsm.py [repo_root]"""
 import os
 import re
@@ -18,7 +19,8 @@ from pathlib import Path
 root = Path(sys.argv[1] if len(sys.argv) > 1 else Path(__file__).parent.parent).resolve()
 src, pub = root / "src", root / "include"
 CC = shlex.split(os.environ.get("CC") or "cc")
-FLAGS = ["-std=c99", "-Iinclude", "-Isrc"]  # the Makefile's standard and INC
+# Run by hand, without the Makefile, only the standard and INC are known.
+FLAGS = shlex.split(os.environ.get("DSM_FLAGS") or "-std=c99 -Iinclude -Isrc")
 SPLICE = re.compile(r"\\[ \t]*\r?\n")
 COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
 INCLUDE = re.compile(r'^[ \t]*#[ \t]*include[ \t]*(?:"([^"\n]+)"|<([^>\n]+)>|(\S.*))', re.M)
@@ -44,11 +46,12 @@ def violation(f, t):
 def dependencies(f):
     """Every file the compiler reads for f, or None if f does not preprocess.
     Transitive, which is safe here: what a lower header includes is lower still."""
-    run = subprocess.run([*CC, *FLAGS, "-M", "-x", "c", str(f.relative_to(root))],
+    run = subprocess.run([*CC, *FLAGS, "-M", "-MF", "-", "-x", "c", str(f.relative_to(root))],
                          cwd=root, capture_output=True, text=True)
     if run.returncode:
         return None
-    words = re.split(r"(?<!\\)\s+", run.stdout.replace("\\\n", " ").split(":", 1)[1].strip())
+    rule = run.stdout.replace("\\\n", " ").split("\n", 1)[0]  # -MP appends more rules
+    words = re.split(r"(?<!\\)\s+", rule.split(":", 1)[1].strip())
     return [(root / w.replace("\\ ", " ")).resolve() for w in words]
 
 

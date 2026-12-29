@@ -191,12 +191,47 @@ def full_run(tmp, bench, digest):
             assert cell.endswith(f"({lag[side]['measured']}/{lag[side]['eligible']})"), cells
         assert cells[9] == f"{d['rtf']['py_rtf']:.6f}", (name, cells[9])
         assert cells[10] == f"{d['binary_kib']:.2f}"
-        assert d["binary_kib"] == d["stripped_lib_kib"] + (d["model_kib"] or 0)
+        assert d["binary_kib"] == d["core_kib"] + d["runtime_kib"]
+        assert d["core_kib"] == sum(d["core"].values())
+        assert d["runtime_kib"] == sum(d["runtime"].values())
+        assert d["size_note"] in cells[11]
         assert ("c_rtf=" in cells[11]) == (name == "code_vad"), cells[11]
-    assert "libc++" in report["ten_10ms"]["size_note"]
-    assert "ONNX Runtime" in report["silero_v5"]["size_note"]
+        for kind, stats in d["global"]["lag"].items():
+            on, off = stats["onset"], stats["offset"]
+            assert on["measured"] + on["miss_count"] + on["pre_trigger_count"] == on["eligible"]
+            assert (off["measured"] + off["inactive_at_end_count"] + off["unreleased_count"]
+                    == off["eligible"])
+            for text in (f"missed={on['miss_count']} pre_triggered={on['pre_trigger_count']}",
+                         f"inactive={off['inactive_at_end_count']} "
+                         f"unreleased={off['unreleased_count']}"):
+                assert f"{kind} " in cells[11] and text in cells[11], (name, text, cells[11])
+    needs = {name: sorted(n.split(".so")[0] for n in d["runtime"]) for name, d in report.items()}
+    for name in report:
+        want = (["libc++", "libc++abi", "libunwind"] if name.startswith("ten_") else
+                ["libonnxruntime"] if name.startswith("silero_") else [])
+        assert needs[name] == want, (name, needs[name])
+    assert list(report["silero_v5"]["core"]) == ["model"]
     assert ".text+.rodata=" in report["code_vad"]["size_note"]
-    print(f"PASS all {len(rows)} detectors: lag counts, py_rtf column, stripped sizes")
+    print(f"PASS all {len(rows)} detectors: lag breakdowns, py_rtf column, core + runtime sizes")
+
+
+def real_bench_needs_a_pin(tmp, bench, digest):
+    """With the fixture standing in for the default benchmark."""
+    keep = ev.DEFAULT_BENCH
+    (tmp / "default-link").symlink_to(bench)
+    flag = "--allow-unpinned-bench"
+    for default, given in ((bench, bench), (bench, tmp / "default-link"),
+                           (tmp / "default-link", bench), (bench, bench / "audio")):
+        ev.DEFAULT_BENCH = str(default)
+        expect(given, 2, "refused on", flag)
+        expect(given, 2, "refused on", flag, "--expected-sha256sums-digest", digest)
+    ev.DEFAULT_BENCH = str(bench)
+    out = io.StringIO()
+    with contextlib.redirect_stderr(out):  # --bench-dir omitted
+        assert ev.cli(["--detectors", "code_vad", flag]) == 2 and "refused on" in out.getvalue()
+    expect(bench, 0, "SHA-256 verified", "--expected-sha256sums-digest", digest)
+    ev.DEFAULT_BENCH = keep
+    print("PASS --allow-unpinned-bench is refused on the default benchmark")
 
 
 def other_guards(bench):
@@ -223,6 +258,7 @@ def main():
         ten_sentinel()
         c_benchmark(tmp)
         full_run(tmp, bench, digest)
+        real_bench_needs_a_pin(tmp, bench, digest)
         other_guards(bench)
 
 
