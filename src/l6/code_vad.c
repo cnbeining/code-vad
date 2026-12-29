@@ -85,15 +85,15 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cv_spectrum spectrum;
     cv_pitch pitch;
     cv_spectral spectral;
-    float llr;
+    cv_rise rise;
 
     cv_frontend_run(&vad->frontend, frame, &spectrum);
     cv_pitch_run(&vad->pitch, &vad->frontend.fft, spectrum.power, &pitch);
     cv_spectral_run(&vad->spectral, spectrum.power, spectrum.band, &spectral);
-    llr = cv_noise_floor_update(&vad->noise, spectrum.band, &pitch);
-    cv_context_update(&vad->context, llr, &pitch, &spectral);
+    cv_noise_floor_update(&vad->noise, spectrum.band, &pitch, &rise);
+    cv_context_update(&vad->context, rise.llr, &pitch, &spectral);
 
-    cue[CV_CUE_EVIDENCE] = cv_evidence(llr);
+    cue[CV_CUE_EVIDENCE] = cv_evidence(rise.llr);
     cue[CV_CUE_GLIDE] = ctx->glide;
     cue[CV_CUE_VARIATION] =
         sqrtf(ctx->voicing_var > 0.0f ? ctx->voicing_var : 0.0f);
@@ -103,7 +103,7 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cue[CV_CUE_SPREAD] = ctx->concentration < CV_CONC_KNEE
                              ? CV_CONC_KNEE - ctx->concentration
                              : 0.0f;
-    *gate = llr;
+    *gate = rise.llr;
 }
 
 float code_vad_push_frame(code_vad *vad,

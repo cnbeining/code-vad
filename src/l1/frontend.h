@@ -12,6 +12,9 @@
 #define CV_LLR_BAND_LO 1
 #define CV_LLR_BAND_HI CV_BANDS
 
+/* First bin of each band, then one past the last: narrow where speech is. */
+extern const unsigned char cv_band_edge[CV_BANDS + 1];
+
 typedef struct {
     float power[CV_BINS]; /* one-sided, floored; sums to the mean square */
     float band[CV_BANDS]; /* sums of power[] over ~94-7600 Hz */

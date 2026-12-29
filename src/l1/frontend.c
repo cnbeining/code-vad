@@ -11,11 +11,10 @@
  * on the input level. */
 #define FLOOR_REL 1e-4f
 
-/* First bin of each band, then one past the last: narrow where speech is. */
 /* Fails to compile if the analysis window and the FFT size drift apart. */
 typedef char cv_fft_size_check[CV_WIN == CV_FFT_SIZE ? 1 : -1];
 
-static const unsigned char band_edge[CV_BANDS + 1] = {
+const unsigned char cv_band_edge[CV_BANDS + 1] = {
     3, 5, 7, 9, 12, 15, 18, 22, 26, 31, 37,
     44, 52, 62, 74, 88, 105, 125, 154, 192, 243,
 };
@@ -75,7 +74,7 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
 
     for (b = 0; b < CV_BANDS; b++) {
         float sum = 0.0f;
-        for (i = band_edge[b]; i < band_edge[b + 1]; i++)
+        for (i = cv_band_edge[b]; i < cv_band_edge[b + 1]; i++)
             sum += out->power[i];
         out->band[b] = sum;
     }
