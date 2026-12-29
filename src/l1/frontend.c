@@ -4,6 +4,11 @@
 #include "l1/frontend.h"
 
 #define HP_HZ 75.0
+/* Fixed: no bin counts as more than 40 dB below the frame's mean bin. What lies
+ * deeper is int16 rounding residue or window leakage. It does not scale with
+ * the signal, yet whitening and log spectra would weigh it like content, so
+ * results on clean audio would depend on the input level. */
+#define FLOOR_REL 1e-4f
 
 /* First bin of each band, then one past the last: narrow where speech is. */
 /* Fails to compile if the analysis window and the FFT size drift apart. */
@@ -40,6 +45,7 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
 {
     float buf[CV_WIN], re[CV_BINS], im[CV_BINS];
     float *newest = fe->history + CV_WIN - CV_FRAME;
+    float floor = 0.0f;
     int i, b;
 
     memmove(fe->history, fe->history + CV_FRAME,
@@ -58,8 +64,13 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
     for (i = 0; i < CV_WIN; i++)
         buf[i] = fe->history[i] * fe->window[i];
     cv_fft_real(&fe->fft, buf, re, im);
-    for (i = 0; i < CV_BINS; i++)
+    for (i = 0; i < CV_BINS; i++) {
         out->power[i] = fe->scale * (re[i] * re[i] + im[i] * im[i]);
+        floor += out->power[i];
+    }
+    floor *= FLOOR_REL / CV_BINS;
+    for (i = 0; i < CV_BINS; i++)
+        out->power[i] += floor;
 
     for (b = 0; b < CV_BANDS; b++) {
         float sum = 0.0f;

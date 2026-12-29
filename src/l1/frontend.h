@@ -13,7 +13,7 @@
 #define CV_LLR_BAND_HI CV_BANDS
 
 typedef struct {
-    float power[CV_BINS]; /* one-sided; the bins sum to the mean square */
+    float power[CV_BINS]; /* one-sided, floored; sums to the mean square */
     float band[CV_BANDS]; /* sums of power[] over ~94-7600 Hz */
 } cv_spectrum;
 

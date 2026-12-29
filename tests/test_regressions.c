@@ -1,7 +1,8 @@
 /* Regression tests for failures actually observed in Phase 1:
  *   A  a stream that starts inside speech was learned as noise
  *   B  quiet frames pulled the sound context below its neutral prior
- *   C  absolute floors made the result depend on the input level
+ *   C  absolute floors, then int16 rounding residue in empty bins, made the
+ *      result depend on the input level
  * The signals are synthetic and deterministic. Speech-like means a gliding,
  * slightly jittered pulse train through two moving formants, in 4 Hz
  * syllables: a constant-pitch tone is rejected by design. */
@@ -17,7 +18,7 @@
 #define SR CODE_VAD_SAMPLE_RATE
 #define PI 3.14159265358979323846
 #define SEC(s) ((int)((s) * 100)) /* seconds to frames */
-#define MAXF SEC(30)
+#define MAXF SEC(32)
 
 #define CHECK(c)                                                         \
     do {                                                                 \
@@ -130,10 +131,13 @@ static double share(const trace *t, int from, int to)
     return (double)n / (to - from);
 }
 
-/* Frames from `from` until the first decision; `frames` if none. */
+/* Frames from `from`, the speech onset, until the first decision; `frames` if
+ * none. The decision must be off just before the onset: a detector that was
+ * already on would otherwise read as no delay at all. */
 static int delay(const trace *t, int from, int frames)
 {
     int k;
+    CHECK(from == 0 || !t->dec[from - 1]);
     for (k = from; k < frames; k++)
         if (t->dec[k])
             return k - from;
@@ -199,7 +203,7 @@ static void quiet_context_unit(void)
 }
 
 /* B, through the ABI: the first utterance must not be found later, or less,
- * after 20 s of quiet than after 0.5 s. Digital zeros, then speech 10 dB above
+ * after 30 s of quiet than after 0.5 s. Digital zeros, then speech 10 dB above
  * a steady background. Over a background, a few percent of the share is the
  * noise tracker settling in its first second or two (its startup estimate reads
  * about 1 dB low), so only digital silence is held to 0.02. */
@@ -216,17 +220,17 @@ static void quiet_duration(void)
         int first, late;
         mix(SEC(2.5), SEC(0.5), SEC(2.5), rms(speech_db[k]), floor);
         run(SEC(2.5), &brief);
-        mix(SEC(22), SEC(20), SEC(22), rms(speech_db[k]), floor);
-        run(SEC(22), &waited);
+        mix(SEC(32), SEC(30), SEC(32), rms(speech_db[k]), floor);
+        run(SEC(32), &waited);
         first = delay(&brief, SEC(0.5), SEC(2.5));
-        late = delay(&waited, SEC(20), SEC(22));
-        printf("  B speech %.0f dBFS, floor %.0f: after 0.5 s / 20 s of quiet, "
+        late = delay(&waited, SEC(30), SEC(32));
+        printf("  B speech %.0f dBFS, floor %.0f: after 0.5 s / 30 s of quiet, "
                "first decision after %d / %d frames, decided share %.2f / %.2f\n",
                speech_db[k], floor_db[k], first, late,
                share(&brief, SEC(0.5), SEC(2.5)),
-               share(&waited, SEC(20), SEC(22)));
+               share(&waited, SEC(30), SEC(32)));
         CHECK(late <= first + 1);
-        CHECK(share(&waited, SEC(20), SEC(22)) >=
+        CHECK(share(&waited, SEC(30), SEC(32)) >=
               share(&brief, SEC(0.5), SEC(2.5)) - slack[k]);
         CHECK(share(&brief, SEC(0.5), SEC(2.5)) >= 0.8);
     }
@@ -262,6 +266,67 @@ static void level_invariance(void)
     }
 }
 
+/* A clean modulated harmonic tone, 3 s at `dbfs` RMS, into pcm. */
+static void tone(double f0, double glide, int harmonics, int rolloff,
+                 double am_hz, double depth, double dbfs)
+{
+    static double x[SEC(3) * FR];
+    double phase = 0.0, sum = 0.0;
+    size_t i, n = (size_t)SEC(3) * FR;
+    int h;
+
+    for (i = 0; i < n; i++) {
+        double t = (double)i / SR, v = 0.0;
+        phase += 2.0 * PI * f0 * (1.0 + glide * sin(2.0 * PI * 0.7 * t)) / SR;
+        for (h = 1; h <= harmonics; h++)
+            v += sin(h * phase) / (rolloff ? h : 1);
+        x[i] = v * (1.0 - depth * (0.5 + 0.5 * cos(2.0 * PI * am_hz * t + PI)));
+        sum += x[i] * x[i];
+    }
+    for (i = 0; i < n; i++)
+        pcm[i] = (int16_t)lrint(x[i] / sqrt(sum / (double)n) * rms(dbfs));
+}
+
+/* C on clean signals, where most bins hold nothing but rounding residue: the
+ * same decisions at -23.27 and -43.27 dBFS. Harmonic tones (the failing cases
+ * from the audit, mostly rejected as tones) and speech with no background,
+ * which must also be found. */
+static void level_invariance_clean(void)
+{
+    static const double tones[][6] = {
+        {150, 0.05, 5, 1, 5, 0.8},
+        {150, 0.0, 5, 1, 4, 1.0},
+        {100, 0.1, 5, 0, 5, 0.8},
+    };
+    static trace hi, lo;
+    int k, i;
+
+    for (k = 0; k < 4; k++) {
+        int n = k < 3 ? SEC(3) : SEC(5), same = 0;
+        if (k < 3)
+            tone(tones[k][0], tones[k][1], (int)tones[k][2], (int)tones[k][3],
+                 tones[k][4], tones[k][5], -23.27);
+        else
+            mix(n, SEC(2), n, rms(-23.27), 0.0);
+        run(n, &hi);
+        if (k < 3)
+            tone(tones[k][0], tones[k][1], (int)tones[k][2], (int)tones[k][3],
+                 tones[k][4], tones[k][5], -43.27);
+        else
+            mix(n, SEC(2), n, rms(-43.27), 0.0);
+        run(n, &lo);
+        for (i = 0; i < n; i++)
+            same += hi.dec[i] == lo.dec[i];
+        printf("  C clean %s %d: decided share %.3f at -23 dBFS, %.3f at -43, "
+               "agreement %.3f\n", k < 3 ? "tone" : "speech", k < 3 ? k + 1 : 1,
+               share(&hi, 0, n), share(&lo, 0, n), (double)same / n);
+        CHECK((double)same / n >= 0.98);
+        CHECK(fabs(share(&hi, 0, n) - share(&lo, 0, n)) <= 0.02);
+        if (k == 3)
+            CHECK(share(&lo, SEC(2), n) >= 0.8);
+    }
+}
+
 int main(void)
 {
     make_sources();
@@ -271,6 +336,7 @@ int main(void)
     quiet_duration();
     puts("PASS B quiet leaves the context at its neutral prior");
     level_invariance();
+    level_invariance_clean();
     puts("PASS C detection holds from 0 to -40 dB input level");
     return 0;
 }

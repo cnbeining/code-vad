@@ -1,5 +1,8 @@
 /* code-vad: pure-DSP streaming voice activity detector, 16 kHz mono PCM16.
- * Tested with speech from about -72 to -20 dBFS RMS. */
+ *
+ * Input level (RMS): results do not depend on it from about -10 down to
+ * -55 dBFS. Quieter than that, int16 rounding noise comes close enough to the
+ * signal to change them; speech is still found at -72 dBFS. */
 #ifndef CODE_VAD_H
 #define CODE_VAD_H
 
