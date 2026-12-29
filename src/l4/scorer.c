@@ -13,8 +13,6 @@
 #define W_HELD 3.0f       /* recent pitch stays put (music) */
 #define W_SPREAD 1.0f     /* recent energy is spread over all bands; Phase 2 */
 #define BIAS 9.0f
-#define LOGIT_MIN (-4.0f)
-#define LOGIT_MAX 6.0f
 
 float cv_score(float llr, const cv_context *ctx)
 {
@@ -27,8 +25,5 @@ float cv_score(float llr, const cv_context *ctx)
               W_FLUX * ctx->flux_db -
               W_SPREAD * spread - W_PERSIST * ctx->persistence -
               W_HELD * ctx->held - BIAS;
-
-    z = z < LOGIT_MIN ? LOGIT_MIN : z;
-    z = z > LOGIT_MAX ? LOGIT_MAX : z;
     return cv_logistic(z);
 }
