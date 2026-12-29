@@ -370,7 +370,8 @@ def compare(records, labels, fold, table, systems):
     weights = resamples(records, table)
     for s in both:
         s["pooled"] = pooled_metrics(s, labels, everyone)
-        s["boot"] = np.array([Weighted(s, labels)(w) for w in weights]) if weights.size else None
+        weighted = Weighted(s, labels)  # sorts every frame: once, not per resample
+        s["boot"] = np.array([weighted(w) for w in weights]) if weights.size else None
         s["lag_tau5"] = lags(records, labels, s["hit5"])
         s["lag_native"] = lags(records, labels, s["native"])
         s["by_fold"] = [pooled_metrics(s, labels, [i for i in everyone if fold[i] == k])
