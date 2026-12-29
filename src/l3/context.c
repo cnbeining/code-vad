@@ -32,6 +32,7 @@ void cv_context_reset(cv_context *c)
     c->flux_db = PRIOR_FLUX;
     c->persistence = 0.0f;
     c->held = 0.0f;
+    c->concentration = CV_CONC_KNEE;
 }
 
 /* A logistic in the evidence, shifted and rescaled so that it is exactly 0 at
@@ -62,6 +63,8 @@ void cv_context_update(cv_context *c, float llr, const cv_pitch *pitch,
                       relax * (PRIOR_VOICING_VAR - c->voicing_var);
     c->flux_db += FLUX * q * (flux - c->flux_db) +
                   relax * (PRIOR_FLUX - c->flux_db);
+    c->concentration += FLUX * q * (spectral->concentration - c->concentration) +
+                        relax * (CV_CONC_KNEE - c->concentration);
     c->persistence += PERSIST * q * (spectral->persistence - c->persistence) -
                       relax * c->persistence;
     c->held += HELD * q * ((pitch->held ? 1.0f : 0.0f) - c->held) -
