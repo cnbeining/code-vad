@@ -180,7 +180,7 @@ static void quiet_context_unit(void)
 {
     cv_context fresh, c;
     cv_pitch silent = {0.0f, 0, 0}, voiced = {0.9f, 1, 0};
-    cv_spectral still = {0.0f, 0.0f}, moving = {5.0f, 0.8f};
+    cv_spectral still = {0.0f, 0.0f, 0.0f}, moving = {5.0f, 0.8f, 3.0f};
     int k;
 
     cv_context_reset(&fresh);
@@ -200,6 +200,7 @@ static void quiet_context_unit(void)
     CHECK(fabsf(c.flux_db - fresh.flux_db) < 1e-3f);
     CHECK(fabsf(c.persistence - fresh.persistence) < 1e-3f);
     CHECK(fabsf(c.held - fresh.held) < 1e-3f);
+    CHECK(fabsf(c.concentration - fresh.concentration) < 1e-3f);
 }
 
 /* B, through the ABI: the first utterance must not be found later, or less,
