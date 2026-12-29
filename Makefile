@@ -14,7 +14,7 @@ LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so
 
 .PHONY: all lib check check-dsm check-dsm-negative test-invariants \
-        test-regressions size bench-rtf check-eval clean
+        test-regressions size bench-rtf dump-cues check-eval clean
 
 all: lib
 lib: $(LIB_A) $(LIB_SO)
@@ -106,6 +106,13 @@ $(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(HDRS)
 
 bench-rtf: $(BUILD)/bench_rtf
 	$(BUILD)/bench_rtf $(BENCH_ARGS)
+
+# Per-frame cues of the shipped detector, for eval/fit_scorer.py.
+$(BUILD)/dump_cues: tools/dump_cues.c $(SRCS) $(HDRS)
+	@mkdir -p $(@D)
+	$(CC) $(REL) $(CFLAGS) $< $(filter-out src/l6/%,$(SRCS)) -o $@ -lm
+
+dump-cues: $(BUILD)/dump_cues
 
 # Eval harness regression tests. Needs .venv; uses a throwaway synthetic fixture.
 check-eval: size $(BUILD)/bench_rtf

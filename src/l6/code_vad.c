@@ -1,8 +1,10 @@
 /* Public C ABI: owns the state and wires L1..L5 together. */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "code_vad.h"
+#include "l0/mathx.h"
 #include "l0/types.h"
 #include "l1/frontend.h"
 #include "l2/pitch.h"
@@ -73,23 +75,47 @@ void code_vad_reset(code_vad *vad)
     cv_temporal_reset(&vad->temporal);
 }
 
-float code_vad_push_frame(code_vad *vad,
-                          const int16_t frame[CODE_VAD_FRAME_SAMPLES],
-                          int *is_speech)
+/* L1..L3: everything the scorer (cue) and the temporal stage (gate, a log
+ * likelihood ratio) see of this frame. tools/dump_cues.c calls it too, so that
+ * fits are made on exactly what ships. */
+static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
+                    float cue[CV_CUES], float *gate)
 {
+    const cv_context *ctx = &vad->context;
     cv_spectrum spectrum;
     cv_pitch pitch;
     cv_spectral spectral;
-    float llr, score, prob;
-    int decision;
+    float llr;
 
     cv_frontend_run(&vad->frontend, frame, &spectrum);
     cv_pitch_run(&vad->pitch, &vad->frontend.fft, spectrum.power, &pitch);
     cv_spectral_run(&vad->spectral, spectrum.power, spectrum.band, &spectral);
     llr = cv_noise_floor_update(&vad->noise, spectrum.band, &pitch);
     cv_context_update(&vad->context, llr, &pitch, &spectral);
-    score = cv_score(llr, &vad->context);
-    prob = cv_temporal_update(&vad->temporal, score, llr, &decision);
+
+    cue[CV_CUE_EVIDENCE] = cv_evidence(llr);
+    cue[CV_CUE_GLIDE] = ctx->glide;
+    cue[CV_CUE_VARIATION] =
+        sqrtf(ctx->voicing_var > 0.0f ? ctx->voicing_var : 0.0f);
+    cue[CV_CUE_FLUX] = ctx->flux_db;
+    cue[CV_CUE_PERSIST] = ctx->persistence;
+    cue[CV_CUE_HELD] = ctx->held;
+    cue[CV_CUE_SPREAD] = ctx->concentration < CV_CONC_KNEE
+                             ? CV_CONC_KNEE - ctx->concentration
+                             : 0.0f;
+    *gate = llr;
+}
+
+float code_vad_push_frame(code_vad *vad,
+                          const int16_t frame[CODE_VAD_FRAME_SAMPLES],
+                          int *is_speech)
+{
+    float cue[CV_CUES], gate, prob;
+    int decision;
+
+    analyse(vad, frame, cue, &gate);
+    prob = cv_temporal_update(&vad->temporal, cv_logistic(cv_logit(cue)), gate,
+                              &decision);
     if (is_speech)
         *is_speech = decision;
     return prob;

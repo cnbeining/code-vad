@@ -3,6 +3,10 @@
 
     .venv/bin/python eval/probes.py                                 # baseline alone
     .venv/bin/python eval/probes.py --candidate build/libcode_vad.so
+    .venv/bin/python eval/probes.py --cached --candidate build/libcode_vad.so
+
+--cached compares with the stored results of 9e58bbe and fdff9d0 (LEDGER.md rows
+13 and 19) in eval/probe_baselines.json instead of running a baseline.
 
 A system is a shared library or a git ref, as in cv_dev.py. Signals are
 synthetic or derived from verified dev audio; holdout is never opened.
@@ -29,6 +33,7 @@ import numpy as np
 
 SR, HOP, WIN, ORDER = 16000, 160, 400, 18
 LOWER, HIGHER = -1, 1
+CACHE = ev.ROOT / "eval/probe_baselines.json"  # an --out-json of the two refs
 
 
 # --- LPC vocoder: same formants, timing and energy, chosen excitation --------
@@ -295,18 +300,27 @@ def regressions(base, new):
     return [k for k, (v, better, slack) in new.items() if better * (v - base[k][0]) < -slack - 1e-9]
 
 
+def cached():
+    """[(name, {probe: (value,)})] for the stored baselines."""
+    stored = json.loads(CACHE.read_text())
+    return [(name, {k: (v,) for k, v in values.items()}) for name, values in stored.items()]
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--baseline", default=cv.BASELINE_REF, metavar="LIB|REF")
     ap.add_argument("--candidate", action="append", default=[], metavar="LIB|REF")
+    ap.add_argument("--cached", action="store_true",
+                    help="compare with eval/probe_baselines.json, not with --baseline")
     ap.add_argument("--bench-dir", type=Path, default=Path(ev.DEFAULT_BENCH))
     ap.add_argument("--out-json", type=Path)
     args = ap.parse_args(argv)
     try:
         with tempfile.TemporaryDirectory(prefix="probes-") as tmp:
             data = Data(args.bench_dir.resolve())
-            systems = []
-            for spec in [args.baseline] + args.candidate:
+            systems = cached() if args.cached else []
+            n_base = len(systems) or 1
+            for spec in ([] if args.cached else [args.baseline]) + args.candidate:
                 path, name = cv.resolve(spec, tmp)
                 systems.append((name, probe(cv.Library(path), data)))
     except (ev.BenchError, ev.dets.DetectorError) as e:
@@ -315,15 +329,17 @@ def main(argv=None):
     print(f"SHA-256 verified (SHA256SUMS {data.digest[:12]}); dev and synthetic signals only")
     for i, (name, _) in enumerate(systems):
         print(f"  [{i}] {name}")
-    base = systems[0][1]
     print(f"{'probe':58s}" + "".join(f"{f'[{i}]':>10s}" for i in range(len(systems))))
-    for key in base:
+    for key in systems[0][1]:
         row = f"{key:58s}" + "".join(f"{s[key][0]:10.3f}" for _, s in systems)
-        worse = [i for i, (_, s) in enumerate(systems) if i and key in regressions(base, s)]
-        print(row + (f"   WORSE: {worse}" if worse else ""))
-    for i, (name, s) in enumerate(systems[1:], 1):
-        bad = regressions(base, s)
-        print(f"[{i}] {name}: {len(bad)} probe regressions" + "".join(f"\n      {k}" for k in bad))
+        worse = [f"{i} vs {b}" for i, (_, s) in enumerate(systems[n_base:], n_base)
+                 for b in range(n_base) if key in regressions(systems[b][1], s)]
+        print(row + (f"   WORSE: {', '.join(worse)}" if worse else ""))
+    for i, (name, s) in enumerate(systems[n_base:], n_base):
+        for b in range(n_base):
+            bad = regressions(systems[b][1], s)
+            print(f"[{i}] {name}: {len(bad)} probe regressions vs {systems[b][0]}"
+                  + "".join(f"\n      {k}" for k in bad))
     if args.out_json:
         args.out_json.write_text(json.dumps({n: {k: v[0] for k, v in s.items()} for n, s in systems},
                                             indent=1) + "\n")
