@@ -1,7 +1,8 @@
 #include "l0/mathx.h"
 #include "l3/context.h"
 
-/* Every constant here is tunable: chosen with the dev split in Phase 1. */
+/* The presence curve, rates and limit are tunable: chosen with the dev split in
+ * Phase 1. The priors further down are not. */
 /* Sound is "present" once the evidence passes about 0.5; none at all, none. */
 #define PRESENCE_SLOPE 3.0f
 #define PRESENCE_MID 0.5f
@@ -15,9 +16,12 @@
 #define RELAX 0.005f /* rate towards the prior at zero presence */
 #define FLUX_MAX 5.0f
 
-#define PRIOR_GLIDE 0.25f
-#define PRIOR_VOICING 0.4f
-#define PRIOR_VOICING_VAR 0.04f
+/* Neutral priors, a fixed design choice: about what these statistics read on
+ * stationary noise (synthetic, rounded). Persistence and hold start at 0. A
+ * frame scored on the priors alone stays far below the decision threshold. */
+#define PRIOR_GLIDE 0.15f
+#define PRIOR_VOICING 0.30f
+#define PRIOR_VOICING_VAR 0.01f
 #define PRIOR_FLUX 2.5f
 
 void cv_context_reset(cv_context *c)
