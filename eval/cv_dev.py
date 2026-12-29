@@ -35,6 +35,7 @@ ROC-AUC ranks scores of different members against each other.
 The 95 % intervals are CONDITIONAL on the outer-fold selection and threshold
 fitting: a bootstrap over speaker/source groups (not clips or frames),
 stratified by category and paired, of the held-out decisions as they were made.
+The same resamples give the FA@1 interval.
 No resample selects or fits again, so these are not unconditional
 generalisation intervals. They are development-stage evidence, to be read with
 agreement in at least 4 of the 5 outer folds, lags <= 80 ms and the synthetic
@@ -239,7 +240,7 @@ def lags(records, labels, decisions):
 
 
 class Weighted:
-    """ROC-AUC and FA@5 of one system under per-clip weights."""
+    """ROC-AUC, FA@5 and FA@1 of one system under per-clip weights."""
 
     def __init__(self, system, labels):
         idx = range(len(labels))
@@ -248,7 +249,8 @@ class Weighted:
         order = np.argsort(score, kind="stable")[::-1]
         score, self.y, self.clip = score[order], y[order], clip[order]
         self.last = np.r_[np.flatnonzero(score[1:] != score[:-1]), len(score) - 1]
-        self.fp = np.array([(system["hit5"][i] & ~yy & ~ig).sum() for i, (yy, ig) in enumerate(labels)])
+        self.fp5, self.fp1 = (np.array([(system[hit][i] & ~yy & ~ig).sum()
+                                        for i, (yy, ig) in enumerate(labels)]) for hit in ("hit5", "hit1"))
         self.neg = np.array([(~yy & ~ig).sum() for yy, ig in labels])
 
     def __call__(self, w):
@@ -256,7 +258,7 @@ class Weighted:
         tp = np.r_[0.0, np.cumsum(ww * self.y)[self.last]]
         fp = np.r_[0.0, np.cumsum(ww * ~self.y)[self.last]]
         auc = np.sum((fp[1:] - fp[:-1]) * (tp[1:] + tp[:-1])) / (2 * tp[-1] * fp[-1])
-        return auc, (w @ self.fp) / (w @ self.neg)
+        return auc, (w @ self.fp5) / (w @ self.neg), (w @ self.fp1) / (w @ self.neg)
 
 
 def resamples(records, table):
@@ -367,6 +369,10 @@ def compare(records, labels, fold, table, systems):
     d_auc = new["pooled"]["auc"] - base["pooled"]["auc"]
     d_fa = new["pooled"]["fa5"] - base["pooled"]["fa5"]
     ci_auc, ci_fa = interval(delta[:, 0]), interval(delta[:, 1])
+    d_fa1 = new["pooled"]["fa1"] - base["pooled"]["fa1"]
+    ci_fa1 = interval(delta[:, 2])
+    fa1_folds = sum(n["fa1"] < b["fa1"] for n, b in zip(new["by_fold"], base["by_fold"])
+                    if n["fa1"] is not None)
     auc_folds = sum(n["auc"] > b["auc"] for n, b in zip(new["by_fold"], base["by_fold"])
                     if n["auc"] is not None)
     fa_folds = sum(n["fa5"] < b["fa5"] for n, b in zip(new["by_fold"], base["by_fold"])
@@ -388,17 +394,21 @@ def compare(records, labels, fold, table, systems):
                  for key in ("lag_tau5", "lag_native") for v in new[key].values())
     auc_ok = ci_auc[0] > 0 and auc_folds >= 4
     fa_ok = ci_fa[1] < 0 and fa_folds >= 4
+    # A strict-recall gain counts only if neither headline figure is worse.
+    fa1_ok = ci_fa1[1] < 0 and fa1_folds >= 4 and d_fa <= 0 and d_auc >= 0
+    meets = bool((auc_ok or fa_ok or fa1_ok) and lag_ok)
     print(f"\n## Candidate minus baseline\n"
           f"  dROC-AUC {d_auc:+.4f}  conditional 95 % [{ci_auc[0]:+.4f}, {ci_auc[1]:+.4f}]  folds better {auc_folds}/{K}\n"
           f"  dFA@5    {d_fa:+.4f}  conditional 95 % [{ci_fa[0]:+.4f}, {ci_fa[1]:+.4f}]  folds better {fa_folds}/{K}\n"
+          f"  dFA@1    {d_fa1:+.4f}  conditional 95 % [{ci_fa1[0]:+.4f}, {ci_fa1[1]:+.4f}]  folds better {fa1_folds}/{K}\n"
           f"  lags <= {LAG_LIMIT_MS} ms (tau5 and native): {'yes' if lag_ok else 'NO'}\n"
-          f"  meets the CV and lag criteria (a conditional dFA@5 or dAUC interval excludes 0 with >= 4/5 outer folds, lags): "
-          f"{'YES' if (auc_ok or fa_ok) and lag_ok else 'NO'}\n"
+          f"  meets the CV and lag criteria (a conditional dFA@5 or dAUC interval excludes 0 with >= 4/5 outer folds, "
+          f"or a dFA@1 one does with neither point estimate worse; lags): {'YES' if meets else 'NO'}\n"
           f"  NOT checked here: the synthetic probes (a step also needs zero probe regressions).")
     out["delta"] = {"auc": d_auc, "auc_ci_conditional": ci_auc, "auc_folds": auc_folds,
                     "fa5": d_fa, "fa5_ci_conditional": ci_fa, "fa5_folds": fa_folds,
-                    "lags_ok": lag_ok,
-                    "meets": bool((auc_ok or fa_ok) and lag_ok)}
+                    "fa1": d_fa1, "fa1_ci_conditional": ci_fa1, "fa1_folds": fa1_folds,
+                    "lags_ok": lag_ok, "meets": meets}
     return out
 
 
