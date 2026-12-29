@@ -200,6 +200,12 @@ int main(void)
 
 #else /* CV_ALLOC_CHECK: interpose the glibc allocator for the whole process */
 
+/* Scope of invariant 3. Counted: malloc, calloc, realloc, memalign,
+ * aligned_alloc and posix_memalign, from any code in this process.
+ * NOT counted: valloc, pvalloc, reallocarray, direct mmap/sbrk, stack
+ * allocation, and anything on a libc other than glibc. Only the code paths the
+ * edge inputs below reach are exercised. Passing therefore means "no call to
+ * those six on these inputs", not a proof that nothing can allocate. */
 void *__libc_malloc(size_t);
 void *__libc_calloc(size_t, size_t);
 void *__libc_realloc(void *, size_t);

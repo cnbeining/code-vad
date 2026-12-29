@@ -33,6 +33,10 @@ def kib(*paths):
     return sum(p.stat().st_size for p in paths) / 1024
 
 
+class DetectorError(Exception):
+    """A baseline broke an assumption the harness depends on."""
+
+
 class Detector:
     binary = False  # True: the score is a fixed operating point in {0, 1}
     model_kib = None  # None: weights or logic are inside the library
@@ -51,7 +55,8 @@ class Silero(Detector):
         self.session = ort.InferenceSession(str(path), opts, providers=["CPUExecutionProvider"])
         self.model_kib = kib(path)
         # The C runtime a native deployment would ship, next to the model.
-        self.lib_kib = kib(*(pkg_dir("onnxruntime") / "capi").glob("libonnxruntime.so.*"))
+        [self.lib_path] = (pkg_dir("onnxruntime") / "capi").glob("libonnxruntime.so.*")
+        self.lib_kib = kib(self.lib_path)
         self.reset()
 
     def reset(self):
@@ -68,13 +73,16 @@ class Silero(Detector):
 
 class Ten(Detector):
     def __init__(self, hop):
+        self.runtime_paths = []  # the libc++ this venv supplies, if it has to
         for name in ("libunwind", "libc++abi", "libc++"):  # dependency order
             local = ROOT / ".venv" / "native" / f"{name}.so.1"
             if local.exists():
                 ctypes.CDLL(str(local), mode=ctypes.RTLD_GLOBAL)
+                self.runtime_paths.append(local.resolve())
         from ten_vad import TenVad
         self.cls, self.hop = TenVad, hop
-        self.lib_kib = kib(pkg_dir("ten_vad") / "lib/Linux/x64/libten_vad.so")
+        self.lib_path = pkg_dir("ten_vad") / "lib/Linux/x64/libten_vad.so"
+        self.lib_kib = kib(self.lib_path)
         self.reset()
         get_version = self.vad.vad_library.ten_vad_get_version
         get_version.restype = ctypes.c_char_p
@@ -82,14 +90,23 @@ class Ten(Detector):
 
     def reset(self):  # the API has no reset; recreate the handle
         self.vad = self.cls(hop_size=self.hop, threshold=0.5)
+        self.steps = 0
 
     def __call__(self, frame):
         return self.vad.process(frame)[0]
 
     def step(self, frame):
         # At hop 160 the library buffers into its own 256-sample chunks and
-        # returns -1 until the first one is full: that is "no output yet".
-        return max(self(frame), 0.0), None
+        # returns -1 on frame 0, before the first one is full: "no output yet".
+        # A negative value anywhere else is a fault, not something to clamp.
+        score, index = self(frame), self.steps
+        self.steps += 1
+        if score < 0:
+            if not (self.hop == 160 and index == 0 and score == -1.0):
+                raise DetectorError(f"TEN VAD (hop {self.hop}) returned {score} on frame "
+                                    f"{index}; only -1 on frame 0 at hop 160 is expected")
+            score = 0.0
+        return score, None
 
 
 class WebRTC(Detector):
@@ -98,7 +115,8 @@ class WebRTC(Detector):
 
     def __init__(self, mode):
         self.mode = mode
-        self.lib_kib = kib(*Path(webrtcvad.__file__).parent.glob("_webrtcvad*.so"))
+        [self.lib_path] = Path(webrtcvad.__file__).parent.glob("_webrtcvad*.so")
+        self.lib_kib = kib(self.lib_path)
         self.reset()
 
     def reset(self):
@@ -123,7 +141,8 @@ class CodeVad(Detector):
         lib.code_vad_push_frame.restype = ctypes.c_float
         self.lib, self.handle = lib, lib.code_vad_create()
         self.decision = ctypes.c_int()
-        self.lib_kib = kib(ROOT / "build/libcode_vad.stripped.so")
+        self.lib_path = ROOT / "build/libcode_vad.stripped.so"
+        self.lib_kib = kib(self.lib_path)
 
     def __del__(self):
         self.lib.code_vad_destroy(self.handle)

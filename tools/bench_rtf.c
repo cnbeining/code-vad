@@ -1,11 +1,13 @@
 /* Pure-C real-time factor of code_vad_push_frame, linked against the release
  * libcode_vad.a.
  *
- * Usage: bench_rtf [--seconds N] [--passes N] [--files-from LIST|-] [PATH...]
- * PATH is a 16 kHz mono PCM16 WAV or a directory searched for *.wav. With no
- * audio given, N seconds (default 60) of deterministic synthetic PCM16 are
- * used. Audio is loaded first; only the frame loop is timed, state is reset per
- * file, and c_rtf is the median pass over the audio duration. */
+ * Usage: bench_rtf [--seconds N] [--passes N] [--pcm16-stdin | PATH...]
+ * PATH is a 16 kHz mono PCM16 WAV or a directory searched for *.wav.
+ * --pcm16-stdin reads audio the caller has already verified, as records of a
+ * uint32 LE sample count followed by that many PCM16LE samples, one per clip.
+ * With no audio given, N seconds (default 60) of deterministic synthetic PCM16
+ * are used. Audio is loaded first; only the frame loop is timed, state is reset
+ * per clip, and c_rtf is the median pass over the audio duration. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <dirent.h>
@@ -22,6 +24,7 @@
 #endif
 
 #define FR CODE_VAD_FRAME_SAMPLES
+#define MAX_CLIP_SAMPLES (1u << 28) /* over 4 hours */
 
 typedef struct {
     int16_t *x;
@@ -65,6 +68,35 @@ static unsigned le16(const unsigned char *p)
     return p[0] | (unsigned)p[1] << 8;
 }
 
+static int16_t *read_pcm16(FILE *f, size_t n, const char *what)
+{
+    unsigned char *raw = grow(NULL, 2 * n);
+    int16_t *x = grow(NULL, n * sizeof(*x));
+    size_t i;
+
+    if (fread(raw, 1, 2 * n, f) != 2 * n)
+        die(what, "truncated audio data");
+    for (i = 0; i < n; i++)
+        x[i] = (int16_t)le16(raw + 2 * i);
+    free(raw);
+    return x;
+}
+
+static void load_stdin(void)
+{
+    unsigned char h[4];
+    size_t got;
+
+    while ((got = fread(h, 1, 4, stdin)) == 4) {
+        uint32_t n = le32(h);
+        if (n > MAX_CLIP_SAMPLES)
+            die("stdin", "clip too long");
+        add_clip(read_pcm16(stdin, n, "stdin"), n);
+    }
+    if (got || ferror(stdin))
+        die("stdin", "truncated record");
+}
+
 static void load_wav(const char *path)
 {
     unsigned char h[16];
@@ -78,16 +110,13 @@ static void load_wav(const char *path)
     while (fread(h, 1, 8, f) == 8) {
         uint32_t size = le32(h + 4);
         if (!memcmp(h, "data", 4)) {
-            size_t i, n = size / 2;
-            unsigned char *raw = grow(NULL, size);
-            int16_t *x = grow(NULL, n * sizeof(*x));
+            size_t n = size / 2;
+            int16_t *x;
             if (!have_fmt)
                 die(path, "data chunk before fmt chunk");
-            if (fread(raw, 1, size, f) != size)
-                die(path, "truncated data chunk");
-            for (i = 0; i < n; i++)
-                x[i] = (int16_t)le16(raw + 2 * i);
-            free(raw);
+            if (n > MAX_CLIP_SAMPLES)
+                die(path, "clip too long");
+            x = read_pcm16(f, n, path);
             fclose(f);
             add_clip(x, n);
             return;
@@ -164,25 +193,6 @@ static void load_path(const char *path)
         load_wav(path);
 }
 
-static void load_list(const char *path)
-{
-    char line[4096];
-    FILE *f = strcmp(path, "-") ? fopen(path, "r") : stdin;
-
-    if (!f)
-        die(path, "cannot open list");
-    while (fgets(line, sizeof(line), f)) {
-        size_t len = strcspn(line, "\n");
-        if (!line[len] && !feof(f))
-            die(path, "path too long");
-        line[len] = '\0';
-        if (len)
-            load_path(line);
-    }
-    if (f != stdin)
-        fclose(f);
-}
-
 /* Noise floor with a 0.5 s loud square-ish burst every second (xorshift32). */
 static void synthesize(size_t seconds)
 {
@@ -249,7 +259,7 @@ int main(int argc, char **argv)
 {
     size_t seconds = 60, passes = 21, frames = 0, p, c;
     double *wall, audio, median;
-    int i, gave_audio = 0;
+    int i, gave_paths = 0, from_stdin = 0;
     code_vad *v;
 
     for (i = 1; i < argc; i++) {
@@ -259,19 +269,20 @@ int main(int argc, char **argv)
         } else if (!strcmp(argv[i], "--passes")) {
             passes = positive(argv[i], argv[i + 1]);
             i++;
-        } else if (!strcmp(argv[i], "--files-from")) {
-            if (++i == argc)
-                die("--files-from", "needs a list file or -");
-            load_list(argv[i]);
-            gave_audio = 1;
+        } else if (!strcmp(argv[i], "--pcm16-stdin")) {
+            from_stdin = 1;
         } else if (argv[i][0] == '-') {
             die(argv[i], "unknown option");
         } else {
             load_path(argv[i]);
-            gave_audio = 1;
+            gave_paths = 1;
         }
     }
-    if (!gave_audio)
+    if (from_stdin && gave_paths)
+        die("--pcm16-stdin", "cannot be combined with paths");
+    if (from_stdin)
+        load_stdin();
+    else if (!gave_paths)
         synthesize(seconds);
     for (c = 0; c < n_clips; c++)
         frames += clips[c].frames;
@@ -289,7 +300,7 @@ int main(int argc, char **argv)
     median = (wall[(passes - 1) / 2] + wall[passes / 2]) / 2;
     audio = (double)frames * FR / CODE_VAD_SAMPLE_RATE;
 
-    printf("source=%s\n", gave_audio ? "wav" : "synthetic");
+    printf("source=%s\n", from_stdin ? "stdin" : gave_paths ? "wav" : "synthetic");
     printf("files=%lu\n", (unsigned long)n_clips);
     printf("audio_seconds=%.2f\n", audio);
     printf("passes=%lu\n", (unsigned long)passes);

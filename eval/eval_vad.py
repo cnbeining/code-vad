@@ -4,6 +4,13 @@
 Run with .venv/bin/python after `eval/setup_venv.sh && make size` (and
 `make bench-rtf` for the pure-C code-vad RTF).
 
+Firewall
+  SHA256SUMS must hash to the pinned digest (eval/vad_bench.sha256, and
+  --expected-sha256sums-digest if given) before it is parsed. With no pin the
+  run aborts unless --allow-unpinned-bench (synthetic self-tests only) is given;
+  that flag never excuses a mismatch. Every listed file is then hashed. Symlinks
+  inside the benchmark are refused.
+
 Timeline
   Grid frame k covers [10k, 10(k+1)) ms; its decision is emitted at
   t_k = 10(k+1) ms. The score at k depends only on samples [0, 160(k+1)).
@@ -34,19 +41,23 @@ Lags, on tau_5 decisions (continuous detectors) and on the native decision
           touching [e, e+200]. The last frame ending at or before e must be 1,
           else the event counts as inactive. Lag is t_k - e for the first 0
           with t_k in (e, min(next onset, e+2000)], else it is unreleased.
-  A search window stops at the first ignored frame, and an event with no frame
-  left to search is dropped, so eligibility depends only on the ground truth.
-  Lag statistics cover measured events only, so read them with valid_ratio: a
-  detector that misses hard onsets drops them from its median.
+  An event whose prerequisite frame (before the onset, or last before e) is
+  ignored is dropped. A search window stops at the first ignored frame, and an
+  event with no frame left to search is dropped. So eligibility depends only on
+  the ground truth. Lag statistics cover measured events only, so they are
+  always printed with (measured/eligible): a detector that misses or
+  pre-triggers on hard onsets drops them from its median.
 
 RTF
-  Wall time of the per-frame calls over audio duration, one thread. py_rtf
-  includes Python call overhead. c_rtf (code_vad only) comes from
-  build/bench_rtf.
+  Wall time of the per-frame calls over audio duration, one thread. py_rtf is
+  the primary figure: every detector through its Python wrapper, call overhead
+  included. c_rtf (code_vad only, pure C, not comparable with py_rtf) comes from
+  build/bench_rtf, which is fed the same verified audio on stdin.
 
 binary_KB
-  code_vad: .text+.rodata of libcode_vad.a. Silero: model + libonnxruntime.
-  TEN: libten_vad.so (libc++ not counted). WebRTC: the Python extension .so.
+  Stripped shared library plus model file, the same way for every detector.
+  Silero's includes ONNX Runtime; TEN's leaves out the libc++ it needs; code_vad
+  also reports the .text+.rodata of libcode_vad.a.
 
 --check-causality is a self-test on a synthetic signal; it reads no benchmark.
 """
@@ -58,12 +69,14 @@ os.environ.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS
 
 import argparse
 import datetime
+import functools
 import hashlib
 import io
 import json
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import wave
 from pathlib import Path, PurePosixPath
@@ -76,6 +89,7 @@ ROOT, SR = dets.ROOT, dets.SR
 HOP = 160
 HOP_US = 10_000
 DEFAULT_BENCH = "/home/beining/data/vad-bench"
+PIN_FILE = ROOT / "eval/vad_bench.sha256"
 MISS_PERCENTS = (1, 5)
 ONSET_QUIET_US = OFFSET_QUIET_US = 200_000
 ONSET_WINDOW_US = 1_000_000
@@ -96,17 +110,67 @@ def safe_rel(text, what):
     return str(p)
 
 
+def read_pin(path):
+    """The pinned digest of SHA256SUMS, or None for a missing file or TBD."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    words = [w for w in (line.split("#", 1)[0].split() for line in text.splitlines()) if w]
+    if words == [["TBD"]]:
+        return None
+    if (len(words) == 1 and re.fullmatch(r"[0-9a-fA-F]{64}", words[0][0])
+            and words[0][1:] in ([], ["SHA256SUMS"], ["*SHA256SUMS"])):
+        return words[0][0].lower()
+    raise BenchError(f"{path}: need TBD or one 64-hex SHA-256 digest")
+
+
+def collect_pins(expected):
+    """{source: digest}. Every pin present must match; none overrides another."""
+    pins = {}
+    digest = read_pin(PIN_FILE)
+    if digest:
+        pins[PIN_FILE.name] = digest
+    if expected is not None:
+        if not re.fullmatch(r"[0-9a-fA-F]{64}", expected):
+            raise BenchError("--expected-sha256sums-digest is not a 64-hex SHA-256 digest")
+        pins["--expected-sha256sums-digest"] = expected.lower()
+    return pins
+
+
+def bench_file(bench, rel):
+    """Path of `rel` inside the resolved bench root, reached without symlinks."""
+    path = bench
+    for part in PurePosixPath(rel).parts:
+        path /= part
+        if path.is_symlink():
+            raise BenchError(f"symlink in the benchmark: {path.relative_to(bench)}")
+    real = path.resolve()
+    if real == bench or not real.is_relative_to(bench):
+        raise BenchError(f"{rel} resolves outside the benchmark")
+    return path
+
+
 def read_bytes(bench, rel):
     try:
-        return (bench / rel).read_bytes()
+        return bench_file(bench, rel).read_bytes()
     except OSError as e:
         raise BenchError(f"cannot read {rel}: {e.strerror}") from None
 
 
-def verify_bench(bench, manifest_name):
-    """Check every file listed in SHA256SUMS before anything else is parsed.
-    Returns ({relative path: sha256}, sha256 of SHA256SUMS itself)."""
+def verify_bench(bench, manifest_name, pins, allow_unpinned):
+    """Check SHA256SUMS against the pins, then every file it lists, before
+    anything else is parsed. Returns ({path: sha256}, digest of SHA256SUMS)."""
     raw = read_bytes(bench, "SHA256SUMS")
+    digest = hashlib.sha256(raw).hexdigest()
+    for source, want in pins.items():
+        if digest != want:
+            raise BenchError(f"SHA256SUMS does not match the digest pinned by {source} "
+                             f"(pinned {want}, got {digest})")
+    if not pins and not allow_unpinned:
+        raise BenchError(f"no pinned digest for SHA256SUMS: put it in {PIN_FILE}, pass "
+                         "--expected-sha256sums-digest, or, for a synthetic self-test only, "
+                         "--allow-unpinned-bench")
     sums = {}
     for n, line in enumerate(raw.decode("utf-8").splitlines(), 1):
         if not line.strip():
@@ -122,8 +186,9 @@ def verify_bench(bench, manifest_name):
             raise BenchError(f"SHA-256 missing: {name} is not listed in SHA256SUMS")
     bad = []
     for rel, want in sums.items():
+        path = bench_file(bench, rel)
         try:
-            with open(bench / rel, "rb") as f:
+            with open(path, "rb") as f:
                 got = hashlib.file_digest(f, "sha256").hexdigest()
         except OSError as e:
             bad.append(f"{rel}: {e.strerror}")
@@ -133,7 +198,7 @@ def verify_bench(bench, manifest_name):
     if bad:
         more = f"\n  ... and {len(bad) - 10} more" if len(bad) > 10 else ""
         raise BenchError("SHA-256 verification failed:\n  " + "\n  ".join(bad[:10]) + more)
-    return sums, hashlib.sha256(raw).hexdigest()
+    return sums, digest
 
 
 def read_verified(bench, sums, rel):
@@ -316,7 +381,7 @@ def onset_events(rec, decision, ignore):
         before = s // HOP_US - 1  # last frame ending at or before s
         lo, hi = s // HOP_US, min(n, min(e, s + ONSET_WINDOW_US) // HOP_US)
         hi = before_ignored(ignore, lo, hi)
-        if before >= n or hi <= lo:
+        if before >= n or ignore[before] or hi <= lo:
             continue
         if decision[before]:
             events.append(("pre_trigger", None))
@@ -339,7 +404,7 @@ def offset_events(rec, decision, ignore):
         last = e // HOP_US - 1  # last frame ending at or before e
         lo, hi = e // HOP_US, min(n, min(next_start, e + OFFSET_WINDOW_US) // HOP_US)
         hi = before_ignored(ignore, lo, hi)
-        if last < s // HOP_US or last >= n or hi <= lo:
+        if last < s // HOP_US or last >= n or ignore[last] or hi <= lo:
             continue
         if not decision[last]:
             events.append(("inactive", None))
@@ -458,27 +523,52 @@ def code_rodata_kib():
     return sum(int(n) for n in re.findall(r"^\.(?:text|rodata)\S*\s+(\d+)", out, re.M)) / 1024
 
 
+@functools.cache
+def stripped_kib(path):
+    """Size of a stripped copy, so every library is measured the same way."""
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "stripped"
+        subprocess.run(["strip", "-o", str(out), str(path)], check=True, capture_output=True)
+        return out.stat().st_size / 1024
+
+
 def sizes(name, det):
+    lib, model = stripped_kib(det.lib_path), det.model_kib
+    out = {"binary_kib": lib + (model or 0), "stripped_lib_kib": lib, "model_kib": model}
     if name == "code_vad":
-        a = code_rodata_kib()
-        return {"binary_kib": a, "a_text_rodata_kib": a, "stripped_so_kib": det.lib_kib}
-    model = det.model_kib
-    return {"binary_kib": (model or 0) + det.lib_kib, "model_kib": model, "lib_kib": det.lib_kib}
+        out["text_rodata_kib"] = code_rodata_kib()
+        note = f".text+.rodata={out['text_rodata_kib']:.2f} KiB, stripped .so={lib:.2f} KiB"
+    elif isinstance(det, dets.Ten):
+        runtime = sum(stripped_kib(p) for p in det.runtime_paths)
+        out["excluded_libcxx_kib"] = runtime or None
+        note = ("stripped libten_vad.so; NOT counted: its libc++ runtime dependency "
+                "(libc++, libc++abi, libunwind" + (f": {runtime:.0f} KiB)" if runtime else ")"))
+    elif isinstance(det, dets.Silero):
+        note = f"ONNX Runtime {lib:.0f} KiB + model {model:.0f} KiB"
+    else:
+        note = "stripped CPython extension, binding code included"
+    out["size_note"] = note
+    return out
 
 
-def c_rtf(binary, wav_paths):
-    """Pure-C code_vad RTF from build/bench_rtf, or (None, reason)."""
-    lib = ROOT / "build/libcode_vad.a"
+def c_rtf(binary, waves):
+    """Pure-C code_vad RTF from build/bench_rtf, or (None, reason). The verified
+    audio goes over stdin: per clip a uint32 LE sample count, then PCM16LE."""
     if not binary.is_file():
         return None, f"{binary} not built (make bench-rtf)"
-    if binary.stat().st_mtime < lib.stat().st_mtime:
-        return None, f"{binary} is older than libcode_vad.a (make bench-rtf)"
-    run = subprocess.run([str(binary), "--files-from", "-"], capture_output=True, text=True,
-                         input="".join(f"{p}\n" for p in wav_paths))
-    m = re.search(r"^c_rtf=(\S+)$", run.stdout, re.M)
-    if run.returncode or not m:
-        return None, f"bench_rtf failed: {run.stderr.strip()}"
-    return float(m[1]), None
+    newest = max((ROOT / p).stat().st_mtime
+                 for p in ("build/libcode_vad.a", "tools/bench_rtf.c"))
+    if binary.stat().st_mtime < newest:
+        return None, f"{binary} is out of date (make bench-rtf)"
+    payload = b"".join(len(x).to_bytes(4, "little") + x.astype("<i2").tobytes() for x in waves)
+    run = subprocess.run([str(binary), "--pcm16-stdin"], input=payload, capture_output=True)
+    got = dict(line.split("=", 1) for line in run.stdout.decode().splitlines() if "=" in line)
+    audio = f"{sum(len(x) // HOP for x in waves) * HOP / SR:.2f}"
+    if run.returncode or "c_rtf" not in got:
+        return None, f"bench_rtf failed: {run.stderr.decode().strip()}"
+    if (got.get("files"), got.get("audio_seconds")) != (str(len(waves)), audio):
+        return None, "bench_rtf did not process the audio it was given"
+    return float(got["c_rtf"]), None
 
 
 def require_fresh_build():
@@ -598,13 +688,17 @@ def print_report(report):
                 num(native.get("miss")) if first else "",
                 lag_cell(g, kind, "onset"), num(g["lag"][kind]["onset"]["pre_trigger_rate"], ".2f"),
                 lag_cell(g, kind, "offset"),
-                num(d["rtf"].get("c_rtf"), ".6f") if first else "",
                 num(d["rtf"]["py_rtf"], ".6f") if first else "",
+                num(d["rtf"].get("c_rtf"), ".6f") if first else "",
                 num(d["binary_kib"], ".2f") if first else "",
             ])
     print(table(["detector", "lag on", "ROC-AUC", "FA@1%miss", "FA@5%miss", "decision FA",
-                 "decision miss", "onset", "pre-trig", "offset", "c_rtf", "py_rtf", "binary_KB"],
-                rows))
+                 "decision miss", "onset", "pre-trig", "offset", "RTF (py)", "c_rtf (pure C)",
+                 "binary_KB"], rows))
+    print("\nRTF (py) compares detectors; c_rtf is native code with no wrapper and does not. "
+          "binary_KB = stripped library + model:")
+    for name, d in res.items():
+        print(f"- {name}: {d['size_note']}")
 
     names = list(next(iter(res.values()))["slices"]) if res else []
     speech = [s for s in names if "roc_auc" in next(iter(res.values()))["slices"][s]]
@@ -653,23 +747,23 @@ def ledger_rows(report):
     meta, out = report["bench"], []
     for name, d in report["detectors"].items():
         g = d["global"]
-        lag = g["lag"].get(d["primary_lag"])
         rtf = d["rtf"].get("c_rtf")
         notes = [f"split={meta['split']}", f"sums={meta['sha256sums_sha256'][:12]}",
-                 f"lag on {d['primary_lag']}", "c_rtf" if rtf is not None else "py_rtf"]
+                 "pinned" if meta["pinned_by"] else "UNPINNED",
+                 f"lag on {d['primary_lag']} (measured/eligible)", "RTF=Python-hosted"]
+        if rtf is not None:
+            notes.append(f"pure-C c_rtf={rtf:.6f}")
+        notes.append(d["size_note"])
         if d["kind"] == "binary":
             notes.append(f"fixed point FA={g['native']['fa']:.4f} miss={g['native']['miss']:.4f}")
         elif "native" in g["lag"]:
-            nat = g["lag"]["native"]
-            notes.append(f"native onset/offset={num(nat['onset']['median_ms'], 'g')}/"
-                         f"{num(nat['offset']['median_ms'], 'g')} ms")
+            notes.append(f"native onset={lag_cell(g, 'native', 'onset')} "
+                         f"offset={lag_cell(g, 'native', 'offset')} ms")
         row += 1
         cells = [row, datetime.date.today().isoformat(), git_commit(),
                  f"{name} ({d['version']})", global_fa_cell(g, g, 1), global_fa_cell(g, g, 5),
-                 num(g["roc_auc"]),
-                 num(lag and lag["onset"]["median_ms"], "g"),
-                 num(lag and lag["offset"]["median_ms"], "g"),
-                 num(d["rtf"]["py_rtf"] if rtf is None else rtf, ".6f"),
+                 num(g["roc_auc"]), lag_cell(g, d["primary_lag"], "onset"),
+                 lag_cell(g, d["primary_lag"], "offset"), num(d["rtf"]["py_rtf"], ".6f"),
                  num(d["binary_kib"], ".2f"), "; ".join(notes)]
         out.append("| " + " | ".join(map(str, cells)) + " |")
     return "\n".join(out)
@@ -692,6 +786,10 @@ def main(argv=None):
     ap.add_argument("--bench-dir", type=Path, default=Path(DEFAULT_BENCH))
     ap.add_argument("--split", choices=("dev", "holdout"), default="dev")
     ap.add_argument("--allow-locked-holdout", action="store_true")
+    ap.add_argument("--expected-sha256sums-digest", metavar="HEX",
+                    help="pin for SHA256SUMS, in addition to eval/vad_bench.sha256")
+    ap.add_argument("--allow-unpinned-bench", action="store_true",
+                    help="run with no pin at all: synthetic self-tests only")
     ap.add_argument("--detectors", type=parse_detectors, default="all",
                     help="'all' or a comma-separated list")
     ap.add_argument("--out-json", type=Path)
@@ -722,7 +820,10 @@ def main(argv=None):
         print("ABORT: --out-json is inside the read-only benchmark directory", file=sys.stderr)
         return 2
     manifest = f"manifest_{args.split}.jsonl"
-    sums, sums_digest = verify_bench(bench, manifest)
+    pins = collect_pins(args.expected_sha256sums_digest)
+    sums, sums_digest = verify_bench(bench, manifest, pins, args.allow_unpinned_bench)
+    if not pins:
+        print("WARNING: UNPINNED benchmark. Valid for synthetic self-tests only.")
     records = load_manifest(bench, sums, args.split)
     print(f"SHA-256 verified: {len(sums)} files under {bench} (SHA256SUMS {sums_digest})",
           flush=True)
@@ -741,7 +842,8 @@ def main(argv=None):
     ignored = int(sum(ign.sum() for _, ign in labels))
     report = {
         "bench": {"dir": str(bench), "split": args.split, "manifest": manifest,
-                  "sha256sums_sha256": sums_digest, "clips": len(records),
+                  "sha256sums_sha256": sums_digest, "pinned_by": list(pins),
+                  "clips": len(records),
                   "frames": len(y) + ignored, "n_pos": int(y.sum()),
                   "n_neg": int(len(y) - y.sum()), "ignored_frames": ignored,
                   "audio_seconds": audio_seconds},
@@ -762,7 +864,7 @@ def main(argv=None):
         result["rtf"] = {"py_rtf": seconds / audio_seconds}
         result.update(sizes(name, det))
         if name == "code_vad":
-            value, why = c_rtf(args.bench_rtf_bin, [bench / r["wav_path"] for r in records])
+            value, why = c_rtf(args.bench_rtf_bin, waves)
             if value is None:
                 print(f"note: no c_rtf for code_vad: {why}", file=sys.stderr)
             else:
@@ -782,9 +884,13 @@ def main(argv=None):
     return 0
 
 
-if __name__ == "__main__":
+def cli(argv=None):
     try:
-        sys.exit(main())
-    except BenchError as e:
+        return main(argv)
+    except (BenchError, dets.DetectorError) as e:
         print(f"ABORT: {e}", file=sys.stderr)
-        sys.exit(2)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(cli())

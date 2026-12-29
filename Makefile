@@ -13,7 +13,8 @@ OBJS := $(SRCS:src/%.c=$(BUILD)/rel/%.o)
 LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so
 
-.PHONY: all lib check check-dsm check-dsm-negative test-invariants size bench-rtf clean
+.PHONY: all lib check check-dsm check-dsm-negative test-invariants size bench-rtf \
+        check-eval clean
 
 all: lib
 lib: $(LIB_A) $(LIB_SO)
@@ -32,15 +33,21 @@ $(LIB_SO): $(OBJS)
 check: test-invariants
 
 check-dsm:
-	$(PYTHON) tools/check_dsm.py
+	CC="$(CC)" $(PYTHON) tools/check_dsm.py
 
-# Negative control: an l2 -> l2 include in a scratch copy must be rejected.
+# Negative controls: each form of an l2 -> l2 include, alone in a scratch copy,
+# must be rejected. Plain, line-spliced, angle-bracket, a digraph only the
+# compiler pass sees, and a disabled branch only the text pass sees.
+# (Each case is a printf format, so %% stands for %.)
 check-dsm-negative:
 	@rm -rf $(BUILD)/dsm_neg && mkdir -p $(BUILD)/dsm_neg && cp -r src include $(BUILD)/dsm_neg/
-	@echo '#include "l2/energy.h"' > $(BUILD)/dsm_neg/src/l2/zz_coupled.c
-	@out=$$($(PYTHON) tools/check_dsm.py $(BUILD)/dsm_neg); rc=$$?; echo "$$out"; \
-	 test $$rc -eq 1 && echo "$$out" | grep -q 'l2 must not include l2' && \
-	 echo "PASS 5 DSM checker rejects l2 -> l2 (exit $$rc)"
+	@for inc in '#include "l2/energy.h"' '#inc\\\nlude "l2/energy.h"' '#include <l2/energy.h>' \
+	   '%%:include "l2/energy.h"' '#if 0\n#include "l2/energy.h"\n#endif'; do \
+	  printf "$$inc\n" > $(BUILD)/dsm_neg/src/l2/zz_coupled.c; \
+	  out=$$(CC="$(CC)" $(PYTHON) tools/check_dsm.py $(BUILD)/dsm_neg); rc=$$?; echo "$$out"; \
+	  test $$rc -eq 1 && echo "$$out" | grep -q 'zz_coupled.c: l2 must not include l2' || exit 1; \
+	  printf 'PASS 5 DSM checker rejects l2 -> l2 (exit %s): %s\n' $$rc "$$inc"; \
+	done
 	@rm -rf $(BUILD)/dsm_neg
 
 $(BUILD)/test_invariants_san: tests/test_invariants.c $(SRCS) $(HDRS)
@@ -72,6 +79,10 @@ $(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(HDRS)
 
 bench-rtf: $(BUILD)/bench_rtf
 	$(BUILD)/bench_rtf $(BENCH_ARGS)
+
+# Eval harness regression tests. Needs .venv; uses a throwaway synthetic fixture.
+check-eval: size $(BUILD)/bench_rtf
+	.venv/bin/python tests/test_eval.py
 
 clean:
 	rm -rf $(BUILD)

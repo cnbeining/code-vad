@@ -1,0 +1,4 @@
+# SHA-256 of /home/beining/data/vad-bench/SHA256SUMS, pinned once the benchmark
+# is frozen. eval_vad.py refuses to run unless SHA256SUMS hashes to it.
+# Replace TBD with the output of: sha256sum SHA256SUMS
+TBD
