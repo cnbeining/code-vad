@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "eval"))
 import eval_vad as ev  # noqa: E402  sets thread and telemetry env before numpy
+import cv_dev as cv  # noqa: E402
 
 import numpy as np  # noqa: E402
 
@@ -318,6 +319,79 @@ def other_guards(bench):
     print("PASS one flipped byte and the locked holdout abort")
 
 
+def cv_protocol(tmp):
+    """cv_dev.py: no speaker or source recording crosses folds, holdout is
+    refused and never parsed, thresholds come from the training folds only."""
+    bench = tmp / "cvbench"
+    speech = dets.synth()
+    noise = np.random.default_rng(1).integers(-300, 300, len(speech)).astype(np.int16)
+    records = []
+    for j in range(12):  # speech: one speaker and one recording each, ...
+        r = clip(bench, "dev", f"s{j:02d}", "clean_speech", speech, [[1500, 3500]])
+        records.append(dict(r, speaker_ids=[f"spk{j}"], source_recordings=[f"rec{j}"]))
+    records[1]["source_recordings"] = ["rec0"]  # ... but 0-1 share a recording
+    records[2]["speaker_ids"] = ["spk1"]        # and 1-2 a speaker: 0 ties to 2
+    for j in range(10):
+        r = clip(bench, "dev", f"n{j:02d}", "hard_neg_non_speech", noise, [], sub="environmental")
+        records.append(dict(r, source_recordings=["hum" if j < 3 else f"noise{j}"]))
+    (bench / "manifest_dev.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    (bench / "manifest_holdout.jsonl").write_text("not json: parsing this would abort\n")
+    digest = resum(bench)
+
+    def call(*args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            rc = cv.main([*args])
+        return rc, out.getvalue()
+
+    lib = str(ev.ROOT / "build/libcode_vad.so")
+    folds, result = tmp / "folds.json", tmp / "cv.json"
+    common = ["--bench-dir", str(bench), "--expected-sha256sums-digest", digest,
+              "--folds-file", str(folds), "--baseline", lib]
+    pin, ev.PIN_FILE = ev.PIN_FILE, tmp / "no-pin"
+    try:
+        for split in ("holdout", "Holdout", "all"):
+            rc, out = call("--split", split, "--bench-dir", str(tmp / "nowhere"))
+            assert rc == 2 and "holdout is locked" in out, out
+        rc, out = call(*common)
+        assert rc == 2 and "no frozen fold table" in out, out
+        rc, out = call(*common, "--write-folds", "--candidate", lib, "--out-json", str(result))
+        assert rc == 0, out
+        table = json.loads(folds.read_text())
+        fold_of = {c: g["fold"] for g in table["groups"] for c in g["clips"]}
+        assert sorted(fold_of) == sorted(r["clip_id"] for r in records)
+        keys = {}
+        for r in records:
+            for key in cv.keys_of(r):
+                keys.setdefault(key, set()).add(fold_of[r["clip_id"]])
+        assert all(len(f) == 1 for f in keys.values()), "a speaker or source crosses folds"
+        assert len({fold_of[c] for c in ("s00", "s01", "s02")}) == 1
+        assert len(table["groups"]) == 12 - 2 + 10 - 2 and set(fold_of.values()) == set(range(cv.K))
+        delta = json.loads(result.read_text())["delta"]  # a system against itself
+        assert delta["auc"] == 0 and delta["fa5"] == 0 and delta["auc_ci"] == [0, 0]
+        assert not delta["meets"]
+        rc, out = call(*common, "--write-folds")
+        assert rc == 2 and "frozen, not rewritten" in out, out
+        table["groups"][0]["fold"] = (table["groups"][0]["fold"] + 1) % cv.K
+        folds.write_text(json.dumps(table))
+        rc, out = call(*common)
+        assert rc == 2 and "differs from" in out, out
+    finally:
+        ev.PIN_FILE = pin
+
+    rng = np.random.default_rng(2)  # thresholds must not see the held-out fold
+    fold = [i % cv.K for i in range(10)]
+    labels = [(rng.random(200) < 0.5, np.zeros(200, bool)) for _ in fold]
+    scores = [rng.random(200) for _ in fold]
+    before = cv.fit_thresholds(scores, labels, fold, 5)
+    for k in range(cv.K):
+        moved = [s * 0.5 if fold[i] == k else s for i, s in enumerate(scores)]
+        after = cv.fit_thresholds(moved, labels, fold, 5)
+        assert after[k] == before[k] and after != before
+    print("PASS cv_dev groups speakers and sources without leakage, fits thresholds "
+          "on training folds, refuses holdout")
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="test-eval-harness-") as name:
         tmp = Path(name).resolve()
@@ -336,6 +410,7 @@ def main():
         babble_is_not_pooled(tmp, bench, digest)
         provenance(tmp, bench, digest)
         other_guards(bench)
+        cv_protocol(tmp)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,8 @@ Streaming 16 kHz voice activity detector in pure C99 DSP. ABI: `include/code_vad
 - `make check`: DSM check + negative control, ASan/UBSan and zero-alloc invariants, regression tests, release size.
 - `eval/setup_venv.sh`: build `.venv` with the baseline VADs.
 - `make size && .venv/bin/python eval/smoke_baselines.py`: baseline smoke test.
+- `.venv/bin/python eval/cv_dev.py --candidate build/libcode_vad.so`: grouped 5-fold
+  CV on dev against the frozen baseline (`eval/cv_folds.json`, `eval/cv_baseline.json`).
 
 ## Rules
 - **Pure DSP.** No neural network or LLM anywhere in `src/`. Neural VADs (Silero,
