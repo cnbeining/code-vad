@@ -23,13 +23,21 @@ Labels (segment times are rounded to whole microseconds)
   y[k] = 1 if speech overlaps frame k by >= 5 ms. A frame with any overlap
   with an ignore segment is excluded from all frame metrics.
 
+Headline pool
+  The global figures (ROC-AUC, thresholds, FA, miss, lags) leave out category
+  babble: the babble talkers are speech but are not labelled, so its 0 labels
+  are not all non-speech. babble is still scored: in its own block (ROC-AUC and
+  FA at the slice's own 5 % miss threshold, overall and per SNR), in the slice
+  tables and in the ledger notes.
+
 Frame metrics, over non-ignored frames; a frame is detected if score >= tau
   ROC-AUC     exact trapezoidal area, ties included. For a binary detector
               this is (TPR + TNR) / 2: one fixed operating point, not a curve.
   tau_1, tau_5  highest threshold with miss rate <= 1 % (5 %) of positives.
   FA@x%miss   FP / N_neg at tau_x. A binary detector has only its own point:
               N/A if it misses more than x %.
-  Slice tables give FA and miss at the global tau, and FA at the slice's own.
+  Slice tables give FA and miss at the headline pool's tau, and FA at the
+  slice's own.
 
 Lags, on tau_5 decisions (continuous detectors) and on the native decision
 (code_vad, webrtc_*; the primary one for webrtc). Median and p90, ms.
@@ -95,6 +103,8 @@ PIN_FILE = ROOT / "eval/vad_bench.sha256"
 SYSTEM_LIBS = ("ld-linux", "libc.so", "libm.so", "libdl.so", "libpthread.so", "librt.so",
                "libgcc_s.so", "libstdc++.so")
 MISS_PERCENTS = (1, 5)
+HEADLINE_EXCLUDES = ("babble",)  # evaluated and reported, never pooled
+SINGING = "hard_neg_music_singing/singing_vocal"
 ONSET_QUIET_US = OFFSET_QUIET_US = 200_000
 ONSET_WINDOW_US = 1_000_000
 OFFSET_WINDOW_US = 2_000_000
@@ -152,6 +162,8 @@ def bench_file(bench, rel):
     real = path.resolve()
     if real == bench or not real.is_relative_to(bench):
         raise BenchError(f"{rel} resolves outside the benchmark")
+    if path.exists() and not path.is_file():  # reading a FIFO would block forever
+        raise BenchError(f"{rel} is not a regular file")
     return path
 
 
@@ -488,6 +500,19 @@ def slices_of(records):
     return {name: idx for _, (name, idx) in sorted(groups.items(), key=lambda kv: kv[0])}
 
 
+def in_headline(rec):
+    return rec["category"] not in HEADLINE_EXCLUDES
+
+
+def babble_block(slices):
+    """Foreground over babble, "all" and then "snr10", "snr5", ..."""
+    return {name.partition("@")[2] or "all": {
+                "roc_auc": s["roc_auc"], "local_tau5": s["local_tau5"],
+                "native_miss": s.get("native", {}).get("miss")}
+            for name, s in slices.items()
+            if (name == "babble" or name.startswith("babble@")) and "roc_auc" in s}
+
+
 def evaluate(det, records, labels, waves):
     clips, seconds, has_native = [], 0.0, False
     score_clip(det, np.zeros(SR // 2, np.int16))  # warm-up, not timed
@@ -498,7 +523,8 @@ def evaluate(det, records, labels, waves):
         clips.append({"score": score, "y": y, "ignore": ignore, "rec": rec,
                       "native": decision,
                       "decision": decision if decision is not None else score * 0})
-    score, y, _ = pooled(clips)
+    headline = [c for c in clips if in_headline(c["rec"])]
+    score, y, _ = pooled(headline)
     taus = {p: tau_at_miss(score, y, p, det.binary) for p in MISS_PERCENTS}
     for c in clips:
         decisions = {}
@@ -509,18 +535,20 @@ def evaluate(det, records, labels, waves):
         c["onset"] = {k: onset_events(c["rec"], d, c["ignore"]) for k, d in decisions.items()}
         c["offset"] = {k: offset_events(c["rec"], d, c["ignore"]) for k, d in decisions.items()}
 
-    overall = slice_metrics(clips, taus, det.binary, has_native)
+    overall = slice_metrics(headline, taus, det.binary, has_native)
     for p in MISS_PERCENTS:  # the global tables need no local duplicate
         del overall[f"local_tau{p}"]
     if det.binary:
         overall["miss_at_fixed_point"] = overall["native"]["miss"]
+    slices = {name: slice_metrics([clips[i] for i in idx], taus, det.binary, has_native)
+              for name, idx in slices_of(records).items()}
     return {
         "kind": "binary" if det.binary else "continuous",
         "hop_samples": det.hop,
         "primary_lag": "native" if det.binary else "tau5",
         "global": overall,
-        "slices": {name: slice_metrics([clips[i] for i in idx], taus, det.binary, has_native)
-                   for name, idx in slices_of(records).items()},
+        "babble": babble_block(slices),
+        "slices": slices,
     }, seconds
 
 
@@ -699,9 +727,22 @@ def lag_cell(res, kind, side):
     return f"{num(s['median_ms'], 'g')} ({s['measured']}/{s['eligible']})"
 
 
+def print_babble(res):
+    keys = list(next(iter(res.values()))["babble"]) if res else []
+    if not keys:
+        return
+    rows = [[name, *(num(d["babble"][k]["roc_auc"]) for k in keys),
+             *(fa_cell(d["babble"][k]["local_tau5"], d["babble"][k]["native_miss"])
+               for k in keys)]
+            for name, d in res.items()]
+    print("\n## Foreground over babble (not in the headline pool)\n\nROC-AUC, and FA at "
+          "each slice's own 5 %-miss threshold. Babble talkers count as non-speech.\n")
+    print(table(["detector", *(f"AUC {k}" for k in keys), *(f"FA@5 {k}" for k in keys)], rows))
+
+
 def print_report(report):
     res = report["detectors"]
-    print("\n## Global\n")
+    print("\n## Global: headline general-VAD pool (babble excluded)\n")
     print("Lag cells: median ms (measured/eligible). `[fixed]` marks a binary detector: its "
           "ROC-AUC is (TPR+TNR)/2 at the one point given by decision FA and decision miss.\n")
     rows = []
@@ -731,6 +772,7 @@ def print_report(report):
           "binary_KB = core + non-system runtime, stripped:")
     for name, d in res.items():
         print(f"- {name}: {d['size_note']}")
+    print_babble(res)
 
     names = list(next(iter(res.values()))["slices"]) if res else []
     speech = [s for s in names if "roc_auc" in next(iter(res.values()))["slices"][s]]
@@ -746,7 +788,7 @@ def print_report(report):
                              global_fa_cell(d["global"], g, 5), num(g["global_tau5"]["miss"]),
                              fa_cell(g["local_tau5"], g.get("native", {}).get("miss")),
                              lag_cell(g, kind, "onset"), lag_cell(g, kind, "offset")])
-        print("\n## Slices with speech\n\n`g` = global tau, `l` = the slice's own tau; "
+        print("\n## Slices with speech\n\n`g` = headline-pool tau, `l` = the slice's own tau; "
               "lags on the primary decision.\n")
         print(table(["slice", "detector", "ROC-AUC", "FA@1 g", "miss@tau1", "FA@1 l",
                      "FA@5 g", "miss@tau5", "FA@5 l", "onset", "offset"], rows))
@@ -782,7 +824,17 @@ def ledger_rows(report):
         rtf = d["rtf"].get("c_rtf")
         notes = [f"split={meta['split']}", f"sums={meta['sha256sums_sha256'][:12]}",
                  "pinned" if meta["pinned_by"] else "UNPINNED",
-                 f"lag on {d['primary_lag']} (measured/eligible)", "RTF=Python-hosted"]
+                 "global=headline pool without babble"]
+        if d["babble"]:
+            per_snr = " ".join(f"{k}={num(v['roc_auc'])}" for k, v in d["babble"].items()
+                               if k != "all")
+            notes.append(f"babble_auc={num(d['babble']['all']['roc_auc'])} ({per_snr})")
+        singing = d["slices"].get(SINGING)
+        if singing and "fa_at_global_tau5" in singing:
+            fa5 = singing["fa_at_global_tau5"]
+            notes.append(f"singing_FA@5={num(fa5)}" if fa5 is not None else
+                         f"singing_FA@5=N/A (point {num(singing['native']['fa'])})")
+        notes += [f"lag on {d['primary_lag']} (measured/eligible)", "RTF=Python-hosted"]
         if rtf is not None:
             notes.append(f"pure-C c_rtf={rtf:.6f}")
         notes.append(d["size_note"])
@@ -871,8 +923,10 @@ def main(argv=None):
         labels.append((overlap_us(r["speech_us"], n) >= HOP_US // 2,
                        overlap_us(r["ignore_us"], n) > 0))
     y = np.concatenate([lab[~ign] for lab, ign in labels])
-    if not y.any() or y.all():
-        raise BenchError("split needs both speech and non-speech frames")
+    head = [lab[~ign] for r, (lab, ign) in zip(records, labels) if in_headline(r)]
+    head_y = np.concatenate(head) if head else y[:0]
+    if not head_y.any() or head_y.all():
+        raise BenchError("the headline pool needs both speech and non-speech frames")
 
     audio_seconds = sum(len(x) // HOP for x in waves) * HOP / SR
     ignored = int(sum(ign.sum() for _, ign in labels))
@@ -882,7 +936,10 @@ def main(argv=None):
                   "clips": len(records),
                   "frames": len(y) + ignored, "n_pos": int(y.sum()),
                   "n_neg": int(len(y) - y.sum()), "ignored_frames": ignored,
-                  "audio_seconds": audio_seconds},
+                  "audio_seconds": audio_seconds,
+                  "headline": {"excluded_categories": list(HEADLINE_EXCLUDES),
+                               "clips": len(head), "n_pos": int(head_y.sum()),
+                               "n_neg": int(len(head_y) - head_y.sum())}},
         "env": {"commit": git_commit(), "python": sys.version.split()[0],
                 "numpy": np.__version__, "onnxruntime": dets.ort.__version__,
                 "cpus": os.cpu_count(), "load_average_1m": os.getloadavg()[0]},
@@ -891,6 +948,9 @@ def main(argv=None):
     print(f"split={args.split}: {len(records)} clips, {audio_seconds:.1f} s, "
           f"{len(y) + ignored} frames ({int(y.sum())} speech, {int(len(y) - y.sum())} "
           f"non-speech, {ignored} ignored)", flush=True)
+    print(f"headline pool: {len(head)} clips, {int(head_y.sum())} speech and "
+          f"{int(len(head_y) - head_y.sum())} non-speech frames; left out: "
+          f"{len(records) - len(head)} {'/'.join(HEADLINE_EXCLUDES)} clips", flush=True)
 
     for name in args.detectors:
         version, make = dets.REGISTRY[name]

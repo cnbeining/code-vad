@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,7 +22,7 @@ dets = ev.dets
 RTF_BIN = ev.ROOT / "build/bench_rtf"
 
 
-def clip(bench, split, name, category, x, speech, ignore=()):
+def clip(bench, split, name, category, x, speech, ignore=(), sub=None, snr=None):
     rel = f"audio/{split}/{category}/{name}.wav"
     path = bench / rel
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -30,26 +31,45 @@ def clip(bench, split, name, category, x, speech, ignore=()):
         w.setsampwidth(2)
         w.setframerate(ev.SR)
         w.writeframes(x.astype("<i2").tobytes())
-    return dict(clip_id=name, split=split, category=category, subcategory=None, wav_path=rel,
+    return dict(clip_id=name, split=split, category=category, subcategory=sub, wav_path=rel,
                 sample_rate=ev.SR, num_samples=len(x), duration_ms=len(x) / 16,
-                speech_segments_ms=speech, ignore_segments_ms=list(ignore), snr_db=None,
+                speech_segments_ms=speech, ignore_segments_ms=list(ignore), snr_db=snr,
                 sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+
+PROVENANCE = ("DATASET_CARD.md", "recipe/build.py", "recipe/sources.json")
+
+
+def resum(bench, prefix=""):
+    """Write SHA256SUMS over every file, as sha256sum would; return its digest."""
+    files = sorted(p for p in bench.rglob("*") if p.is_file() and p.name != "SHA256SUMS")
+    (bench / "SHA256SUMS").write_text("".join(
+        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {prefix}{p.relative_to(bench)}\n"
+        for p in files))
+    return hashlib.sha256((bench / "SHA256SUMS").read_bytes()).hexdigest()
 
 
 def build(bench):
     speech = dets.synth()
     noise = np.random.default_rng(0).integers(-300, 300, len(speech)).astype(np.int16)
+    tone = (3000 * np.sin(2 * np.pi * 330 * np.arange(len(speech)) / ev.SR)).astype(np.int16)
+    other = np.roll(speech, 2 * ev.SR)  # a second "talker", outside the target's labels
     for split in ("dev", "holdout"):
         records = [
             clip(bench, split, f"{split}_s", "clean_speech", speech, [[1500, 3500]],
                  [[4200.5, 4300.25]]),
-            clip(bench, split, f"{split}_n", "hard_neg_non_speech", noise, [])]
+            clip(bench, split, f"{split}_n", "hard_neg_non_speech", noise, []),
+            clip(bench, split, f"{split}_v", "hard_neg_music_singing", tone, [],
+                 sub="singing_vocal"),
+            *(clip(bench, split, f"{split}_b{snr}", "babble",
+                   np.clip(speech + other * 10 ** (-snr / 20), -32768, 32767).astype(np.int16),
+                   [[1500, 3500]], sub="babble_1spk", snr=snr) for snr in (10, 5, 0))]
         (bench / f"manifest_{split}.jsonl").write_text(
             "".join(json.dumps(r) + "\n" for r in records))
-    files = sorted(p for p in bench.rglob("*") if p.is_file())
-    (bench / "SHA256SUMS").write_text("".join(
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.relative_to(bench)}\n" for p in files))
-    return hashlib.sha256((bench / "SHA256SUMS").read_bytes()).hexdigest()
+    for rel in PROVENANCE:
+        (bench / rel).parent.mkdir(exist_ok=True)
+        (bench / rel).write_text(f"provenance: {rel}\n")
+    return resum(bench)
 
 
 def run(bench, *args):
@@ -100,7 +120,7 @@ def symlinks(tmp, bench, digest):
     outside = tmp / "outside"
     outside.mkdir()
     for rel in ("audio/dev/clean_speech/dev_s.wav", "audio/dev", "manifest_dev.jsonl",
-                "SHA256SUMS"):
+                "SHA256SUMS", "DATASET_CARD.md", "recipe/build.py", "recipe"):
         inside, moved = bench / rel, outside / Path(rel).name
         inside.rename(moved)  # identical bytes, so every checksum still matches
         inside.symlink_to(moved)
@@ -201,15 +221,20 @@ def full_run(tmp, bench, digest):
             assert on["measured"] + on["miss_count"] + on["pre_trigger_count"] == on["eligible"]
             assert (off["measured"] + off["inactive_at_end_count"] + off["unreleased_count"]
                     == off["eligible"])
-            for text in (f"missed={on['miss_count']} pre_triggered={on['pre_trigger_count']}",
+            for part in (f"missed={on['miss_count']} pre_triggered={on['pre_trigger_count']}",
                          f"inactive={off['inactive_at_end_count']} "
                          f"unreleased={off['unreleased_count']}"):
-                assert f"{kind} " in cells[11] and text in cells[11], (name, text, cells[11])
+                assert f"{kind} " in cells[11] and part in cells[11], (name, part, cells[11])
     needs = {name: sorted(n.split(".so")[0] for n in d["runtime"]) for name, d in report.items()}
     for name in report:
         want = (["libc++", "libc++abi", "libunwind"] if name.startswith("ten_") else
                 ["libonnxruntime"] if name.startswith("silero_") else [])
         assert needs[name] == want, (name, needs[name])
+    assert "## Foreground over babble" in text
+    for cells, d in zip(rows, report.values()):
+        assert list(d["babble"]) == ["all", "snr10", "snr5", "snr0"]
+        assert f"babble_auc={d['babble']['all']['roc_auc']:.4f} (snr10=" in cells[11], cells[11]
+        assert "singing_FA@5=" in cells[11], cells[11]
     assert list(report["silero_v5"]["core"]) == ["model"]
     assert ".text+.rodata=" in report["code_vad"]["size_note"]
     print(f"PASS all {len(rows)} detectors: lag breakdowns, py_rtf column, core + runtime sizes")
@@ -232,6 +257,55 @@ def real_bench_needs_a_pin(tmp, bench, digest):
     expect(bench, 0, "SHA-256 verified", "--expected-sha256sums-digest", digest)
     ev.DEFAULT_BENCH = keep
     print("PASS --allow-unpinned-bench is refused on the default benchmark")
+
+
+def babble_is_not_pooled(tmp, bench, digest):
+    """The headline figures equal those of a bench with no babble at all."""
+    def report(root, sums_digest):
+        out = tmp / "pool.json"
+        rc, text = run(root, "--detectors", "code_vad,webrtc_0,silero_v5", "--out-json",
+                       str(out), "--expected-sha256sums-digest", sums_digest)
+        assert rc == 0, text
+        return json.loads(out.read_text())
+
+    without = tmp / "no-babble"
+    shutil.copytree(bench, without)
+    manifest = without / "manifest_dev.jsonl"
+    manifest.write_text("".join(line + "\n" for line in manifest.read_text().splitlines()
+                                if json.loads(line)["category"] != "babble"))
+    a, b = report(bench, digest), report(without, resum(without))
+    keep, ev.HEADLINE_EXCLUDES = ev.HEADLINE_EXCLUDES, ()
+    pooled = report(bench, digest)
+    ev.HEADLINE_EXCLUDES = keep
+    assert a["bench"]["headline"]["clips"] == b["bench"]["clips"] == a["bench"]["clips"] - 3
+    for name, d in a["detectors"].items():
+        assert d["global"] == b["detectors"][name]["global"], name
+        assert d["global"] != pooled["detectors"][name]["global"], name  # it would matter
+        assert d["slices"]["babble"]["clips"] == 3 and d["babble"]
+        assert not b["detectors"][name]["babble"]
+    print("PASS babble stays out of the headline pool and is still reported")
+
+
+def provenance(tmp, bench, digest):
+    """Files that are neither audio nor manifest are hashed like any other."""
+    pin = "--expected-sha256sums-digest"
+    listed = (bench / "SHA256SUMS").read_text()
+    assert all(f"  {rel}\n" in listed for rel in PROVENANCE)
+    expect(bench, 0, f"SHA-256 verified: {len(listed.splitlines())} files", pin, digest)
+    for rel in PROVENANCE:
+        path = bench / rel
+        data = path.read_bytes()
+        path.write_bytes(data + b" ")
+        expect(bench, 2, f"{rel}: SHA-256 mismatch", pin, digest)
+        path.unlink()
+        expect(bench, 2, f"{rel}: No such file", pin, digest)
+        os.mkfifo(path)
+        expect(bench, 2, f"{rel} is not a regular file", pin, digest)
+        path.unlink()
+        path.write_bytes(data)
+    expect(bench, 0, "SHA-256 verified", pin, resum(bench, prefix="./"))
+    assert resum(bench) == digest
+    print("PASS provenance files are verified; tampered, missing and FIFO ones abort")
 
 
 def other_guards(bench):
@@ -259,6 +333,8 @@ def main():
         c_benchmark(tmp)
         full_run(tmp, bench, digest)
         real_bench_needs_a_pin(tmp, bench, digest)
+        babble_is_not_pooled(tmp, bench, digest)
+        provenance(tmp, bench, digest)
         other_guards(bench)
 
 
