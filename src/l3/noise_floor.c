@@ -157,8 +157,9 @@ static void follow_even_rise(cv_noise_floor *nf, float gap, float mean_log)
 void cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
                            const cv_pitch *pitch, cv_rise *out)
 {
+    float llr[CV_BANDS];
     float total = 0.0f, mean_log = 0.0f;
-    int b, starting, learn;
+    int b, i, starting, learn;
 
     memset(out, 0, sizeof(*out));
     for (b = 0; b < CV_BANDS; b++)
@@ -187,12 +188,18 @@ void cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
     if (!starting)
         out->gap = unevenness(nf, band, &mean_log);
     for (b = 0; b < CV_BANDS; b++) {
-        float llr =
-            update_band(nf, b, band[b], starting, learn, pitch->glide);
+        llr[b] = update_band(nf, b, band[b], starting, learn, pitch->glide);
         if (b >= CV_LLR_BAND_LO && b < CV_LLR_BAND_HI)
-            out->llr += llr;
+            out->llr += llr[b];
     }
     out->llr /= CV_LLR_BAND_HI - CV_LLR_BAND_LO;
+    out->best_run = -1e30f;
+    for (b = CV_LLR_BAND_LO; b + CV_RUN <= CV_LLR_BAND_HI; b++) {
+        float run = 0.0f;
+        for (i = 0; i < CV_RUN; i++)
+            run += llr[b + i];
+        out->best_run = run / CV_RUN > out->best_run ? run / CV_RUN : out->best_run;
+    }
     if (!starting)
         follow_even_rise(nf, out->gap, mean_log);
 

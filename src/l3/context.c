@@ -1,3 +1,5 @@
+#include <string.h>
+
 #include "l0/mathx.h"
 #include "l3/context.h"
 
@@ -24,6 +26,12 @@
 #define PRIOR_VOICING_VAR 0.01f
 #define PRIOR_FLUX 2.5f
 
+/* The short averages: 200 ms, whose input in quiet is this neutral value, half
+ * way between synthetic whispered syllables and synthetic steps, clicks and
+ * chords. Not swept on dev. */
+#define RECENT 0.05f
+static const float neutral[CV_RECENTS] = {3.6f, 3.6f, 0.5f, 0.8f, 0.018f, 0.0f, 0.25f};
+
 void cv_context_reset(cv_context *c)
 {
     c->glide = PRIOR_GLIDE;
@@ -33,6 +41,7 @@ void cv_context_reset(cv_context *c)
     c->persistence = 0.0f;
     c->held = 0.0f;
     c->concentration = CV_CONC_KNEE;
+    memcpy(c->recent, neutral, sizeof(neutral));
 }
 
 /* A logistic in the evidence, shifted and rescaled so that it is exactly 0 at
@@ -48,13 +57,17 @@ static float presence(float llr)
 }
 
 void cv_context_update(cv_context *c, float llr, const cv_pitch *pitch,
-                       const cv_spectral *spectral)
+                       const cv_spectral *spectral, const cv_shape *shape)
 {
+    const float now[CV_RECENTS] = {
+        shape->prominence, shape->velocity, shape->repeat, shape->async,
+        pitch->drift,      pitch->vibrato,  pitch->hold};
     float q = presence(llr);
     float relax = RELAX * (1.0f - q);
     float glide = pitch->glide ? 1.0f : 0.0f;
     float flux = spectral->flux_db < FLUX_MAX ? spectral->flux_db : FLUX_MAX;
     float d = pitch->voicing - c->voicing;
+    int i;
 
     c->glide += (glide > c->glide ? RISE : FALL) * q * (glide - c->glide) +
                 relax * (PRIOR_GLIDE - c->glide);
@@ -69,4 +82,7 @@ void cv_context_update(cv_context *c, float llr, const cv_pitch *pitch,
                       relax * c->persistence;
     c->held += HELD * q * ((pitch->held ? 1.0f : 0.0f) - c->held) -
                relax * c->held;
+    for (i = 0; i < CV_RECENTS; i++)
+        c->recent[i] += RECENT * (q * (now[i] - neutral[i]) -
+                                  (c->recent[i] - neutral[i]));
 }

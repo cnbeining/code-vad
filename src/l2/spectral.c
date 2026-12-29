@@ -47,21 +47,23 @@ static const float *past(const cv_spectral_state *s, int age)
 
 /* How far the band powers are from even: 0 if all equal, large when a few
  * formants hold the energy. The input level cancels. */
-static float concentration(const float band[CV_BANDS])
+static float concentration(const float band[CV_BANDS],
+                           const float logband[CV_BANDS])
 {
     float sum = 0.0f, logs = 0.0f;
     int i;
 
     for (i = CV_CONC_LO; i < CV_CONC_HI; i++) {
         sum += band[i] + 1e-20f;
-        logs += logf(band[i] + 1e-20f);
+        logs += logband[i];
     }
     return logf(sum / (CV_CONC_HI - CV_CONC_LO)) -
            logs / (CV_CONC_HI - CV_CONC_LO);
 }
 
 void cv_spectral_run(cv_spectral_state *s, const float power[CV_BINS],
-                     const float band[CV_BANDS], cv_spectral *out)
+                     const float band[CV_BANDS],
+                     const float logband[CV_BANDS], cv_spectral *out)
 {
     float db[CV_SP_N];
     float flux = 0.0f;
@@ -76,7 +78,7 @@ void cv_spectral_run(cv_spectral_state *s, const float power[CV_BINS],
             flux += db[i] > old[i] ? db[i] - old[i] : 0.0f;
     }
     out->flux_db = flux / CV_SP_N;
-    out->concentration = concentration(band);
+    out->concentration = concentration(band, logband);
     out->persistence =
         s->seen >= KEEP_LAG ? fine_correlation(db, past(s, KEEP_LAG)) : 0.0f;
 

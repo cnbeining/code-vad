@@ -179,21 +179,22 @@ static void mid_speech_start(void)
 static void quiet_context_unit(void)
 {
     cv_context fresh, c;
-    cv_pitch silent = {0.0f, 0, 0}, voiced = {0.9f, 1, 0};
+    cv_pitch silent = {0}, voiced = {0.9f, 1, 0, 0.0f, 0.0f, 0.0f};
     cv_spectral still = {0.0f, 0.0f, 0.0f}, moving = {5.0f, 0.8f, 3.0f};
+    cv_shape flat = {0}, formed = {9.0f, 9.0f, 1.0f, 3.0f};
     int k;
 
     cv_context_reset(&fresh);
     cv_context_reset(&c);
     for (k = 0; k < SEC(20); k++)
-        cv_context_update(&c, k % 2 ? -0.5f : 0.0f, &silent, &still);
+        cv_context_update(&c, k % 2 ? -0.5f : 0.0f, &silent, &still, &flat);
     CHECK(!memcmp(&c, &fresh, sizeof(c)));
 
     for (k = 0; k < SEC(3); k++)
-        cv_context_update(&c, 10.0f, &voiced, &moving);
+        cv_context_update(&c, 10.0f, &voiced, &moving, &formed);
     CHECK(c.glide > 0.9f && c.flux_db > 4.9f); /* it did move away */
     for (k = 0; k < SEC(30); k++)
-        cv_context_update(&c, 0.0f, &silent, &still);
+        cv_context_update(&c, 0.0f, &silent, &still, &flat);
     CHECK(fabsf(c.glide - fresh.glide) < 1e-3f);
     CHECK(fabsf(c.voicing - fresh.voicing) < 1e-3f);
     CHECK(fabsf(c.voicing_var - fresh.voicing_var) < 1e-3f);
@@ -201,6 +202,8 @@ static void quiet_context_unit(void)
     CHECK(fabsf(c.persistence - fresh.persistence) < 1e-3f);
     CHECK(fabsf(c.held - fresh.held) < 1e-3f);
     CHECK(fabsf(c.concentration - fresh.concentration) < 1e-3f);
+    for (k = 0; k < CV_RECENTS; k++)
+        CHECK(fabsf(c.recent[k] - fresh.recent[k]) < 1e-3f);
 }
 
 /* B, through the ABI: the first utterance must not be found later, or less,

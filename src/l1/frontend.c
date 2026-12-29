@@ -19,6 +19,26 @@ const unsigned char cv_band_edge[CV_BANDS + 1] = {
     44, 52, 62, 74, 88, 105, 125, 154, 192, 243,
 };
 
+/* 1 - (energy of the loudest 5 ms) / (energy of the 10 ms hop), to 1 ms. The
+ * level cancels. A silent hop has no click: it reads as steady sound does. */
+static float energy_support(const float hop[CV_FRAME])
+{
+    float part[10], total = 0.0f, most = 0.0f;
+    int i, k;
+
+    for (k = 0; k < 10; k++) {
+        part[k] = 0.0f;
+        for (i = 0; i < CV_FRAME / 10; i++)
+            part[k] += hop[k * (CV_FRAME / 10) + i] * hop[k * (CV_FRAME / 10) + i];
+        total += part[k];
+    }
+    for (k = 0; k + 5 <= 10; k++) {
+        float run = part[k] + part[k + 1] + part[k + 2] + part[k + 3] + part[k + 4];
+        most = run > most ? run : most;
+    }
+    return total > 1e-12f ? 1.0f - most / total : 0.5f;
+}
+
 void cv_frontend_reset(cv_frontend *fe)
 {
     const double pi = 3.14159265358979323846;
@@ -34,6 +54,7 @@ void cv_frontend_reset(cv_frontend *fe)
         fe->window[i] = (float)w;
         energy += w * w;
     }
+    fe->support[0] = fe->support[1] = 0.5f;
     fe->scale = (float)(2.0 / (CV_WIN * energy));
     fe->b0 = (float)((1.0 + cos(w0)) / (2.0 * a0));
     fe->a1 = (float)(-2.0 * cos(w0) / a0);
@@ -45,7 +66,7 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
 {
     float buf[CV_WIN], re[CV_BINS], im[CV_BINS];
     float *newest = fe->history + CV_WIN - CV_FRAME;
-    float floor = 0.0f;
+    float floor = 0.0f, support;
     int i, b;
 
     memmove(fe->history, fe->history + CV_FRAME,
@@ -60,6 +81,10 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
     /* In digital silence the filter would decay into slow denormals. */
     if (fabsf(fe->z1) + fabsf(fe->z2) < 1e-20f)
         fe->z1 = fe->z2 = 0.0f;
+    support = energy_support(newest);
+    out->click_support = fminf(support, fminf(fe->support[0], fe->support[1]));
+    fe->support[0] = fe->support[1];
+    fe->support[1] = support;
 
     for (i = 0; i < CV_WIN; i++)
         buf[i] = fe->history[i] * fe->window[i];
@@ -77,5 +102,6 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
         for (i = cv_band_edge[b]; i < cv_band_edge[b + 1]; i++)
             sum += out->power[i];
         out->band[b] = sum;
+        out->logband[b] = logf(sum + 1e-20f);
     }
 }
