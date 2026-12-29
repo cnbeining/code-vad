@@ -8,7 +8,6 @@
 #include "l0/types.h"
 #include "l1/frontend.h"
 #include "l2/pitch.h"
-#include "l2/shape.h"
 #include "l2/spectral.h"
 #include "l3/context.h"
 #include "l3/noise_floor.h"
@@ -18,16 +17,10 @@
 /* Fails to compile if the public and internal frame sizes drift apart. */
 typedef char cv_frame_size_check[CODE_VAD_FRAME_SAMPLES == CV_FRAME ? 1 : -1];
 
-/* The block of cues copied from cv_context.recent has the scorer's order. */
-typedef char cv_recent_order_check[
-    CV_CUE_HOLD - CV_CUE_FORMANTS == CV_RECENT_HOLD - CV_RECENT_FORMANTS &&
-            CV_CUE_ASYNC - CV_CUE_FORMANTS == CV_RECENT_ASYNC ? 1 : -1];
-
 struct code_vad {
     cv_frontend frontend;
     cv_pitch_state pitch;
     cv_spectral_state spectral;
-    cv_shape_state shape;
     cv_noise_floor noise;
     cv_context context;
     cv_temporal temporal;
@@ -77,7 +70,6 @@ void code_vad_reset(code_vad *vad)
     cv_frontend_reset(&vad->frontend);
     cv_pitch_reset(&vad->pitch);
     cv_spectral_reset(&vad->spectral);
-    cv_shape_reset(&vad->shape);
     cv_noise_floor_reset(&vad->noise);
     cv_context_reset(&vad->context);
     cv_temporal_reset(&vad->temporal);
@@ -93,16 +85,13 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cv_spectrum spectrum;
     cv_pitch pitch;
     cv_spectral spectral;
-    cv_shape shape;
     cv_rise rise;
 
     cv_frontend_run(&vad->frontend, frame, &spectrum);
     cv_pitch_run(&vad->pitch, &vad->frontend.fft, spectrum.power, &pitch);
-    cv_spectral_run(&vad->spectral, spectrum.power, spectrum.band,
-                    spectrum.logband, &spectral);
-    cv_shape_run(&vad->shape, spectrum.logband, &shape);
+    cv_spectral_run(&vad->spectral, spectrum.power, spectrum.band, &spectral);
     cv_noise_floor_update(&vad->noise, spectrum.band, &pitch, &rise);
-    cv_context_update(&vad->context, rise.llr, &pitch, &spectral, &shape);
+    cv_context_update(&vad->context, rise.llr, &pitch, &spectral);
 
     cue[CV_CUE_EVIDENCE] = cv_evidence(rise.llr);
     cue[CV_CUE_GLIDE] = ctx->glide;
@@ -114,10 +103,6 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cue[CV_CUE_SPREAD] = ctx->concentration < CV_CONC_KNEE
                              ? CV_CONC_KNEE - ctx->concentration
                              : 0.0f;
-    memcpy(cue + CV_CUE_FORMANTS, ctx->recent, sizeof(ctx->recent));
-    cue[CV_CUE_GAP] = cv_evidence(rise.gap);
-    cue[CV_CUE_RUN] = cv_evidence(rise.best_run);
-    cue[CV_CUE_SUPPORT] = spectrum.click_support;
     *gate = rise.llr;
 }
 

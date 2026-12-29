@@ -18,9 +18,6 @@ extern const unsigned char cv_band_edge[CV_BANDS + 1];
 typedef struct {
     float power[CV_BINS]; /* one-sided, floored; sums to the mean square */
     float band[CV_BANDS]; /* sums of power[] over ~94-7600 Hz */
-    float logband[CV_BANDS]; /* natural logs of band[] */
-    float click_support; /* share of the hop's energy outside its loudest 5 ms,
-                            lowest of the last 30 ms: near 0 after a click */
 } cv_spectrum;
 
 typedef struct {
@@ -30,7 +27,6 @@ typedef struct {
     float scale;           /* |X|^2 to power */
     float b0, a1, a2;      /* high-pass biquad, b = b0 * {1, -2, 1} */
     float z1, z2;
-    float support[2];      /* of the last two hops */
 } cv_frontend;
 
 void cv_frontend_reset(cv_frontend *fe);

@@ -27,7 +27,6 @@ typedef struct {
 
 void cv_spectral_reset(cv_spectral_state *s);
 void cv_spectral_run(cv_spectral_state *s, const float power[CV_BINS],
-                     const float band[CV_BANDS],
-                     const float logband[CV_BANDS], cv_spectral *out);
+                     const float band[CV_BANDS], cv_spectral *out);
 
 #endif

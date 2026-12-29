@@ -13,7 +13,6 @@
 #include "l1/frontend.h"
 #include "l2/pitch.h"
 
-#define CV_RUN 4
 #define CV_MIN_SUBWINDOWS 8
 #define CV_MIN_SUBFRAMES 16 /* 8 x 16 frames = 1.28 s */
 
@@ -34,7 +33,6 @@ typedef struct {
 
 typedef struct {
     float llr;      /* mean log likelihood ratio, bands CV_LLR_BAND_LO and up */
-    float best_run; /* the same over the best CV_RUN neighbouring bands */
     float gap;      /* how unevenly the bands rise over the noise; 0 if evenly */
 } cv_rise;
 

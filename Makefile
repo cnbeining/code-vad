@@ -3,8 +3,7 @@ PYTHON ?= python3
 BUILD := build
 WARN := -std=c99 -Wall -Wextra -Werror
 INC := -Iinclude -Isrc
-# -O3 is a quarter faster but unrolls the library past its 26 KiB limit.
-REL := $(WARN) -O2 -fPIC $(INC)
+REL := $(WARN) -O3 -fPIC $(INC)
 SAN := $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
        -fno-omit-frame-pointer $(INC)
 
@@ -75,7 +74,7 @@ $(BUILD)/test_invariants_san: tests/test_invariants.c $(SRCS) $(HDRS)
 	@mkdir -p $(@D)
 	$(CC) $(SAN) tests/test_invariants.c $(SRCS) -o $@ -lm
 
-# Links the shipped objects, without ASan, so malloc can be interposed.
+# Links the shipped -O3 objects, without ASan, so malloc can be interposed.
 $(BUILD)/test_invariants_alloc: tests/test_invariants.c $(LIB_A) $(HDRS)
 	$(CC) $(WARN) -O3 -fno-builtin -DCV_ALLOC_CHECK $(INC) $< $(LIB_A) -o $@ -lm
 
@@ -92,7 +91,7 @@ test-regressions: $(BUILD)/test_regressions_san
 	$(BUILD)/test_regressions_san
 
 size: lib
-	@echo "release .text+.rodata (bytes):"
+	@echo "release -O3 .text+.rodata (bytes):"
 	@size -A $(LIB_A) | awk '/\(ex / {obj = $$1} $$1 ~ /^\.(text|rodata)/ {n += $$2} \
 	  $$1 == "Total" {printf "  %-14s %5d\n", obj, n; t += n; n = 0} \
 	  END {printf "  libcode_vad.a  %5d (%.2f KiB)\n", t, t / 1024}'

@@ -1,6 +1,4 @@
-#include <math.h>
 #include <stdlib.h>
-#include <string.h>
 
 #include "l2/pitch.h"
 
@@ -12,13 +10,10 @@
 #define GLIDE_MAX 0.08f     /* largest relative lag step that is one voice */
 #define GLIDE_VOICING 0.35f
 #define HELD_VOICING 0.5f
-/* Fixed design constants, not swept on dev. */
-#define HOLD_MAX 30       /* frames */
-#define HOLD_DRIFT 0.02f  /* a third of a semitone from where the note began */
 
 void cv_pitch_reset(cv_pitch_state *s)
 {
-    memset(s, 0, sizeof(*s));
+    s->prev_lag = 0;
 }
 
 /* Each bin against the mean of its neighbourhood, mirrored to 512 points. */
@@ -36,39 +31,6 @@ static void whiten(const float power[CV_BINS], float sym[CV_WIN])
         sym[k] = sym[CV_WIN - k] =
             power[k] / (env / (float)(hi - lo + 1) + 1e-20f);
     }
-}
-
-static int median3(const int v[3])
-{
-    int lo = v[0] < v[1] ? v[0] : v[1], hi = v[0] < v[1] ? v[1] : v[0];
-    return v[2] < lo ? lo : v[2] > hi ? hi : v[2];
-}
-
-static void follow(cv_pitch_state *s, int lag, cv_pitch *out)
-{
-    float step = (float)abs(lag - median3(s->lags)) / (float)lag;
-    int i, same = 0;
-
-    out->drift = out->voicing * (step < GLIDE_MAX ? step : GLIDE_MAX);
-    s->lags[s->lag_at] = lag;
-    s->lag_at = (s->lag_at + 1) % 3;
-
-    s->turns[s->turn_at] = (signed char)((lag > s->prev_lag) - (lag < s->prev_lag));
-    s->turn_at = (s->turn_at + 1) % (2 * CV_TURN_LAG);
-    for (i = 0; i < CV_TURN_LAG; i++)
-        same += s->turns[i] * s->turns[i + CV_TURN_LAG];
-    out->vibrato = -(float)same / CV_TURN_LAG;
-
-    if (out->voicing <= HELD_VOICING) {
-        s->run = 0;
-    } else if (s->run &&
-               (float)abs(lag - s->anchor) <= 1.0f + HOLD_DRIFT * (float)lag) {
-        s->run += s->run < HOLD_MAX;
-    } else {
-        s->anchor = lag;
-        s->run = 1;
-    }
-    out->hold = logf(1.0f + (float)s->run);
 }
 
 void cv_pitch_run(cv_pitch_state *s, const cv_fft *fft,
@@ -97,6 +59,5 @@ void cv_pitch_run(cv_pitch_state *s, const cv_fft *fft,
     out->glide = step >= 1 && (float)step <= GLIDE_MAX * (float)lag &&
                  out->voicing > GLIDE_VOICING;
     out->held = step <= 1 && out->voicing > HELD_VOICING;
-    follow(s, lag, out);
     s->prev_lag = lag;
 }
