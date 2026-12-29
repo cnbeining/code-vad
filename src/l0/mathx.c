@@ -11,3 +11,8 @@ float cv_logistic(float x)
 {
     return 1.0f / (1.0f + expf(-x));
 }
+
+float cv_evidence(float llr)
+{
+    return llr > 0.0f ? logf(1.0f + llr) : 0.0f;
+}

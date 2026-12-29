@@ -1,13 +1,29 @@
-/* Adaptive noise floor. Phase 0 stub: instant fall, slow linear rise. */
+/* Per-band noise tracking and the Gaussian likelihood ratio test against it.
+ * The noise estimate follows frames judged speech-free, and a sliding minimum
+ * lifts it when the noise itself rises. A priori SNR is decision-directed
+ * (Ephraim-Malah); the likelihood ratio is Sohn-Kim-Sung's. */
 #ifndef CV_L3_NOISE_FLOOR_H
 #define CV_L3_NOISE_FLOOR_H
 
+#include "l0/types.h"
+#include "l1/frontend.h"
+
+#define CV_MIN_SUBWINDOWS 8
+#define CV_MIN_SUBFRAMES 16 /* 8 x 16 frames = 1.28 s */
+
 typedef struct {
-    float floor_db;
-    int primed;
+    float smooth[CV_BANDS]; /* recursively smoothed band power */
+    float noise[CV_BANDS];
+    float clean[CV_BANDS];  /* last frame's estimated speech power / noise */
+    float minimum[CV_MIN_SUBWINDOWS][CV_BANDS];
+    float current[CV_BANDS]; /* minimum of the open sub-window */
+    int frames;    /* saturates once the bootstrap is over */
+    int phase;     /* frames into the open sub-window */
+    int slot, filled;
 } cv_noise_floor;
 
 void cv_noise_floor_reset(cv_noise_floor *nf);
-float cv_noise_floor_update(cv_noise_floor *nf, float energy_db);
+/* Returns the mean log likelihood ratio over bands CV_LLR_BAND_LO and up. */
+float cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS]);
 
 #endif

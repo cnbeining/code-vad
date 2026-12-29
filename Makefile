@@ -47,8 +47,8 @@ check-dsm:
 # (Each case is a printf format, so %% stands for %.)
 check-dsm-negative:
 	@rm -rf $(BUILD)/dsm_neg && mkdir -p $(BUILD)/dsm_neg && cp -r src include $(BUILD)/dsm_neg/
-	@for inc in '#include "l2/energy.h"' '#inc\\\nlude "l2/energy.h"' '#include <l2/energy.h>' \
-	   '%%:include "l2/energy.h"' '#if 0\n#include "l2/energy.h"\n#endif'; do \
+	@for inc in '#include "l2/pitch.h"' '#inc\\\nlude "l2/pitch.h"' '#include <l2/pitch.h>' \
+	   '%%:include "l2/pitch.h"' '#if 0\n#include "l2/pitch.h"\n#endif'; do \
 	  printf "$$inc\n" > $(BUILD)/dsm_neg/src/l2/zz_coupled.c; \
 	  out=$$($(PYTHON) tools/check_dsm.py $(BUILD)/dsm_neg); rc=$$?; echo "$$out"; \
 	  test $$rc -eq 1 && echo "$$out" | grep -q 'zz_coupled.c: l2 must not include l2' || exit 1; \
@@ -56,7 +56,7 @@ check-dsm-negative:
 	done
 	@# Build flags: each tree passes without the flag and fails with it.
 	@mkdir -p $(BUILD)/dsm_neg/extra
-	@echo '#include "l2/energy.h"' > $(BUILD)/dsm_neg/extra/zz_extra.h
+	@echo '#include "l2/pitch.h"' > $(BUILD)/dsm_neg/extra/zz_extra.h
 	@neg() { printf "$$3\n" > $(BUILD)/dsm_neg/src/l2/zz_coupled.c; \
 	  $(MAKE) -s --no-print-directory check-dsm DSM_ROOT=$(BUILD)/dsm_neg CPPFLAGS= CFLAGS= \
 	    >/dev/null || return 1; \
@@ -64,10 +64,10 @@ check-dsm-negative:
 	    "$$1=$$2" 2>/dev/null) && return 1; \
 	  echo "$$out" | grep -q 'zz_coupled.c: l2 must not include l2' && \
 	  echo "PASS 5 DSM checker honours $$1='$$2'"; }; \
-	neg CFLAGS -DDSM_NEG '#ifdef DSM_NEG\n%%:include "l2/energy.h"\n#endif' && \
+	neg CFLAGS -DDSM_NEG '#ifdef DSM_NEG\n%%:include "l2/pitch.h"\n#endif' && \
 	neg CFLAGS -Iextra '#if __has_include(<zz_extra.h>)\n#include <zz_extra.h>\n#endif' && \
-	neg CFLAGS '-include l2/energy.h' 'typedef int zz;' && \
-	neg CPPFLAGS -DDSM_NEG '#ifdef DSM_NEG\n%%:include "l2/energy.h"\n#endif'
+	neg CFLAGS '-include l2/pitch.h' 'typedef int zz;' && \
+	neg CPPFLAGS -DDSM_NEG '#ifdef DSM_NEG\n%%:include "l2/pitch.h"\n#endif'
 	@rm -rf $(BUILD)/dsm_neg
 
 $(BUILD)/test_invariants_san: tests/test_invariants.c $(SRCS) $(HDRS)
