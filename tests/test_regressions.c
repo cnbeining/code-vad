@@ -3,9 +3,8 @@
  *   B  quiet frames pulled the sound context below its neutral prior
  *   C  absolute floors, then int16 rounding residue in empty bins, made the
  *      result depend on the input level
- * The signals are synthetic and deterministic. Speech-like means a gliding,
- * slightly jittered pulse train through two moving formants, in 4 Hz
- * syllables: a constant-pitch tone is rejected by design. */
+ * The signals are synthetic and deterministic; synth_speech.h says what the
+ * speech is made of. */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,10 +13,9 @@
 #include "code_vad.h"
 #include "l3/context.h"
 #include "l3/texture.h"
+#include "synth_speech.h"
 
 #define FR CODE_VAD_FRAME_SAMPLES
-#define SR CODE_VAD_SAMPLE_RATE
-#define PI 3.14159265358979323846
 #define SEC(s) ((int)((s) * 100)) /* seconds to frames */
 #define MAXF SEC(32)
 
@@ -37,60 +35,18 @@ typedef struct {
     int dec[MAXF];
 } trace;
 
-/* Uniform in [-1, 1) (xorshift32). */
-static double uniform(uint32_t *s)
-{
-    *s ^= *s << 13;
-    *s ^= *s >> 17;
-    *s ^= *s << 5;
-    return *s / 2147483648.0 - 1.0;
-}
-
-static void unit_rms(float *x, size_t n)
-{
-    double sum = 0.0;
-    size_t i;
-    for (i = 0; i < n; i++)
-        sum += (double)x[i] * x[i];
-    for (i = 0; i < n; i++)
-        x[i] = (float)(x[i] / sqrt(sum / (double)n));
-}
-
-static double resonate(double in, double hz, double y[2])
-{
-    double r = 0.97, out;
-    out = in + 2.0 * r * cos(2.0 * PI * hz / SR) * y[0] - r * r * y[1];
-    y[1] = y[0];
-    y[0] = out;
-    return out;
-}
-
-/* Both sources at unit RMS; the speech starts at the top of a syllable. */
+/* Both sources at unit RMS. */
 static void make_sources(void)
 {
-    double phase = 0.0, f0 = 130.0, tilt = 0.0, pink = 0.0;
-    double f1[2] = {0.0, 0.0}, f2[2] = {0.0, 0.0};
-    uint32_t s = 7, q = 11;
+    double pink = 0.0;
+    uint32_t q = 11;
     size_t i;
 
+    synth_speech(speech, MAXF * FR);
     for (i = 0; i < MAXF * FR; i++) {
-        double t = (double)i / SR, pulse = 0.0, env, a, b;
-        phase += f0 / SR;
-        if (phase >= 1.0) {
-            phase -= 1.0;
-            pulse = 1.0;
-            f0 = (130.0 + 30.0 * sin(2.0 * PI * 0.7 * t)) *
-                 (1.0 + 0.017 * uniform(&s));
-        }
-        tilt = 0.9 * tilt + pulse;
-        a = resonate(tilt, 550.0 + 200.0 * sin(2.0 * PI * 1.7 * t), f1);
-        b = resonate(tilt, 1500.0 + 500.0 * sin(2.0 * PI * 1.1 * t), f2);
-        env = 0.15 + 0.85 * cos(PI * 4.0 * t) * cos(PI * 4.0 * t);
-        speech[i] = (float)((a + 0.5 * b) * env);
         pink = 0.9 * pink + uniform(&q);
         noise[i] = (float)pink;
     }
-    unit_rms(speech, MAXF * FR);
     unit_rms(noise, MAXF * FR);
 }
 
@@ -181,7 +137,7 @@ static void quiet_context_unit(void)
 {
     cv_context fresh, c;
     cv_pitch silent = {0}, voiced = {.voicing = 0.9f, .glide = 1};
-    cv_spectral still = {0.0f, 0.0f}, moving = {5.0f, 3.0f};
+    cv_spectral still = {0.0f}, moving = {5.0f};
     cv_texture fresh_t, t;
     cv_shape none = {.speed = 0.0f}, some = {.cep = {9.0f}, .centroid = 7.0f, .speed = 3.0f};
     int i, k;
@@ -191,25 +147,28 @@ static void quiet_context_unit(void)
     cv_texture_reset(&fresh_t);
     cv_texture_reset(&t);
     for (k = 0; k < SEC(20); k++) {
-        cv_context_update(&c, k % 2 ? -0.5f : 0.0f, &silent, &still);
+        cv_context_update(&c, k % 2 ? -0.5f : 0.0f, &silent);
         cv_texture_update(&t, k % 2 ? -0.5f : 0.0f, &silent, &none, &still);
     }
     CHECK(!memcmp(&c, &fresh, sizeof(c)));
     CHECK(!memcmp(&t, &fresh_t, sizeof(t)));
 
     for (k = 0; k < SEC(3); k++) {
-        cv_context_update(&c, 10.0f, &voiced, &moving);
+        cv_context_update(&c, 10.0f, &voiced);
         cv_texture_update(&t, 10.0f, &voiced, &some, &moving);
     }
-    CHECK(c.glide > 0.9f && t.fast[0] > 8.5f); /* they did move away */
-    for (k = 0; k < SEC(40); k++) {
-        cv_context_update(&c, 0.0f, &silent, &still);
+    CHECK(c.glide > 0.9f && t.mean[CV_CEP + 2] > 4.2f); /* they did move away */
+    for (k = 0; k < SEC(30); k++) {
+        cv_context_update(&c, 0.0f, &silent);
         cv_texture_update(&t, 0.0f, &silent, &none, &still);
     }
     CHECK(fabsf(c.glide - fresh.glide) < 1e-3f);
-    CHECK(fabsf(c.concentration - fresh.concentration) < 1e-3f);
-    for (i = 0; i < CV_TX_SIGNALS; i++)
-        CHECK(fabsf(t.mean[i] - fresh_t.mean[i]) < 1e-2f);
+    for (i = 0; i < CV_TX_SIGNALS; i++) { /* cepstrum, centroid, voicing, flux */
+        CHECK(fabsf(t.mean[i] - fresh_t.mean[i]) < 1e-3f);
+        CHECK(fabsf(t.var[i] - fresh_t.var[i]) < 1e-3f);
+    }
+    for (i = 0; i < CV_TX_TRACKS; i++)
+        CHECK(fabsf(t.track[i] - fresh_t.track[i]) < 1e-3f);
 }
 
 /* B, through the ABI: the first utterance must not be found later, or less,

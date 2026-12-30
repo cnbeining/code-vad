@@ -10,7 +10,7 @@ SAN := $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
        -fno-omit-frame-pointer $(INC)
 
 SRCS := $(wildcard src/l*/*.c)
-HDRS := $(wildcard include/*.h src/l*/*.h)
+HDRS := $(wildcard include/*.h src/l*/*.h tests/*.h)
 OBJS := $(SRCS:src/%.c=$(BUILD)/rel/%.o)
 LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so

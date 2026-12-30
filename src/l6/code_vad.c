@@ -98,7 +98,10 @@ static float mean_of(const float *x, int n)
 static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
                     float cue[CV_CUES])
 {
-    const cv_context *ctx = &vad->context;
+    /* The coefficients, and signals, that earned their place: eval/m2/loo.py. */
+    static const unsigned char fast_used[CV_FAST_USED] = {0, 1, 2, 3, 6};
+    static const unsigned char dev_used[CV_DEV_USED] = {
+        1, 2, 3, 5, 6, CV_CEP, CV_CEP + 2};
     const cv_texture *tx = &vad->texture;
     cv_spectrum spectrum;
     cv_pitch pitch;
@@ -111,33 +114,29 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cv_frontend_run(&vad->frontend, frame, &spectrum);
     cv_pitch_run(&vad->pitch, &vad->frontend.fft, &spectrum, &pitch);
     cv_shape_run(&vad->shape, spectrum.power, spectrum.band, &shape);
-    cv_spectral_run(&vad->spectral, spectrum.power, spectrum.band, &spectral);
+    cv_spectral_run(&vad->spectral, spectrum.power, &spectral);
     cv_noise_floor_update(&vad->noise, spectrum.band, &pitch, &rise);
-    cv_activity_update(&vad->activity, rise.llr, rise.snr, shape.level_db,
+    cv_activity_update(&vad->activity, rise.llr, rise.snr, rise.level_db,
                        pitch.voicing, &act);
-    cv_context_update(&vad->context, rise.llr, &pitch, &spectral);
+    cv_context_update(&vad->context, rise.llr, &pitch);
     cv_texture_update(&vad->texture, rise.llr, &pitch, &shape, &spectral);
 
     cue[CV_CUE_EVIDENCE] = act.active[CV_AC_EVIDENCE];
-    cue[CV_CUE_GLIDE] = ctx->glide;
-    cue[CV_CUE_SPREAD] = ctx->concentration < CV_CONC_KNEE
-                             ? CV_CONC_KNEE - ctx->concentration
-                             : 0.0f;
+    cue[CV_CUE_GLIDE] = vad->context.glide;
     memcpy(cue + CV_CUE_TRACK, tx->track, sizeof(tx->track));
-    memcpy(cue + CV_CUE_FAST, tx->fast, sizeof(tx->fast));
-    for (i = CV_CEP; i < CV_TX_SIGNALS; i++)
-        cue[CV_CUE_MEAN + i - CV_CEP] = tx->mean[i];
-    for (i = 0; i < CV_TX_SIGNALS; i++)
-        cue[CV_CUE_VAR + i] = 0.5f * logf(tx->var[i] + 1e-4f);
+    for (i = 0; i < CV_FAST_USED; i++)
+        cue[CV_CUE_FAST + i] = tx->fast[fast_used[i]];
+    cue[CV_CUE_MEAN_VOICING] = tx->mean[CV_CEP + 1];
+    cue[CV_CUE_MEAN_FLUX] = tx->mean[CV_CEP + 2];
+    for (i = 0; i < CV_DEV_USED; i++)
+        cue[CV_CUE_DEV + i] = 0.5f * logf(tx->var[dev_used[i]] + 1e-4f);
     cue[CV_CUE_DEPTH] = act.depth;
     cue[CV_CUE_DEPTH_SPREAD] = act.depth_spread;
-    cue[CV_CUE_CROSSINGS] = act.crossings;
     cue[CV_CUE_DUTY] = act.duty;
     cue[CV_CUE_SNR] = mean_of(rise.snr + 3, 13);
     cue[CV_CUE_SNR_HIGH] = mean_of(rise.snr + 12, 8);
     cue[CV_CUE_SPEED] = shape.speed;
     cue[CV_CUE_VOICING] = pitch.voicing;
-    cue[CV_CUE_PEAKED] = spectral.concentration;
 
     memcpy(cue + CV_CUE_ACTIVE, act.active, sizeof(act.active));
 }

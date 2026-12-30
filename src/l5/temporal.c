@@ -16,16 +16,19 @@
 /* Chance per frame that talking starts, or stops. */
 #define START 0.0035f
 #define STOP 0.006f
+/* Log-odds of talking before anything was heard: lower than after a quiet spell,
+ * so that a stream which opens on a hum or a crowd is heard out first. */
+#define COLD -1.95f
 #define ATTACK 0.7f
-#define RELEASE 0.8f
+#define RELEASE 0.95f
 /* Decision hysteresis. */
-#define ON 0.06f
-#define OFF 0.054f
+#define ON 0.0675f
+#define OFF 0.061f
 
 void cv_temporal_reset(cv_temporal *t)
 {
     memset(t, 0, sizeof(*t));
-    t->talking = logf(START / STOP);
+    t->talking = COLD;
     t->fresh = 1.0f;
 }
 

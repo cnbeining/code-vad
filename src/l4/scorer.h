@@ -14,19 +14,20 @@
 #include "l3/context.h"
 #include "l3/texture.h"
 
+#define CV_FAST_USED 5
+#define CV_DEV_USED 7
+
 enum {
     /* kind */
     CV_CUE_EVIDENCE, /* log likelihood ratio over the noise, compressed */
     CV_CUE_GLIDE,    /* recent pitch keeps moving */
-    CV_CUE_SPREAD,   /* recent energy is spread over all bands */
     CV_CUE_TRACK,    /* l3 texture: tracked cues, */
     CV_CUE_FAST = CV_CUE_TRACK + CV_TX_TRACKS, /* fast cepstral means, */
-    CV_CUE_MEAN = CV_CUE_FAST + CV_CEP, /* slow means of the other signals, */
-    CV_CUE_VAR = CV_CUE_MEAN + CV_TX_SIGNALS - CV_CEP, /* log deviations */
-    CV_CUE_DEPTH = CV_CUE_VAR + CV_TX_SIGNALS, /* l3 activity: level dynamics */
-    CV_CUE_DEPTH_SPREAD, CV_CUE_CROSSINGS, CV_CUE_DUTY,
-    CV_CUE_SNR, CV_CUE_SNR_HIGH, CV_CUE_SPEED, CV_CUE_VOICING,
-    CV_CUE_PEAKED,   /* this frame alone, no memory */
+    CV_CUE_MEAN_VOICING = CV_CUE_FAST + CV_FAST_USED, CV_CUE_MEAN_FLUX,
+    CV_CUE_DEV,      /* and log deviations */
+    CV_CUE_DEPTH = CV_CUE_DEV + CV_DEV_USED, /* l3 activity: level dynamics */
+    CV_CUE_DEPTH_SPREAD, CV_CUE_DUTY,
+    CV_CUE_SNR, CV_CUE_SNR_HIGH, CV_CUE_SPEED, CV_CUE_VOICING, /* this frame */
     CV_KIND_CUES,
     /* active: cv_activity.active */
     CV_CUE_ACTIVE = CV_KIND_CUES,

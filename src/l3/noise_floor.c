@@ -158,12 +158,15 @@ static void follow_even_rise(cv_noise_floor *nf, float gap, float mean_log)
 void cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
                            const cv_pitch *pitch, cv_rise *out)
 {
-    float total = 0.0f, mean_log = 0.0f;
+    float total = 0.0f, mean_log = 0.0f, level = 0.0f;
     int b, starting, learn;
 
     memset(out, 0, sizeof(*out));
-    for (b = 0; b < CV_BANDS; b++)
+    for (b = 0; b < CV_BANDS; b++) {
         total += band[b];
+        level += b >= 3 && b < 16 ? band[b] : 0.0f;
+    }
+    out->level_db = cv_power_db(level);
     starting = nf->unvoiced < BOOTSTRAP && nf->filled < CV_MIN_SUBWINDOWS;
     /* Digital silence says nothing about the noise. Before the first estimate
      * has settled, it means the stream has not really begun: start over. */

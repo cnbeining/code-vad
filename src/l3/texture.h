@@ -16,6 +16,7 @@ enum { /* tracked cues; rates and priors in texture.c */
 #define CV_TX_SIGNALS (CV_CEP + 3)
 
 typedef struct {
+    float heard; /* frames of sound the statistics rest on, forgotten in quiet */
     float track[CV_TX_TRACKS];
     float fast[CV_CEP];                          /* means over 0.2 s */
     float mean[CV_TX_SIGNALS], var[CV_TX_SIGNALS]; /* over 0.8 s */

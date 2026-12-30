@@ -19,7 +19,6 @@ typedef struct {
     float cep[CV_CEP];
     float centroid; /* power-weighted mean log frequency */
     float speed;    /* RMS cepstral change over 30 ms */
-    float level_db; /* 300-3400 Hz */
 } cv_shape;
 
 void cv_shape_reset(cv_shape_state *s);

@@ -1,7 +1,6 @@
 #include <math.h>
 #include <string.h>
 
-#include "l0/mathx.h"
 #include "l2/shape.h"
 
 #define CEP_FLOOR 1e-3f  /* of the mean band: 30 dB down */
@@ -49,7 +48,4 @@ void cv_shape_run(cv_shape_state *s, const float power[CV_BINS],
         sum += power[k] * s->log_hz[k];
     }
     out->centroid = sum / all;
-    for (sum = 0.0f, k = CV_BIN(300); k < CV_BIN(3400); k++)
-        sum += power[k];
-    out->level_db = cv_power_db(sum);
 }

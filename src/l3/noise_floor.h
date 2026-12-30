@@ -34,6 +34,7 @@ typedef struct {
 typedef struct {
     float llr;      /* mean log likelihood ratio, bands CV_LLR_BAND_LO and up */
     float snr[CV_BANDS]; /* log(1 + power / noise) per band; 0 until there is a floor */
+    float level_db; /* 280-3280 Hz */
     float gap;      /* how unevenly the bands rise over the noise; 0 if evenly */
 } cv_rise;
 

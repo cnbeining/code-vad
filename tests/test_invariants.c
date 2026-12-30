@@ -9,6 +9,9 @@
 #include <string.h>
 
 #include "code_vad.h"
+#ifndef CV_ALLOC_CHECK
+#include "synth_speech.h"
+#endif
 
 #define FR CODE_VAD_FRAME_SAMPLES
 #define NF 400
@@ -65,13 +68,17 @@ static void push(code_vad *v, const int16_t *frame, out_t *o)
 }
 
 #ifndef CV_ALLOC_CHECK
-/* Alternating quiet and loud 0.5 s segments so the decision goes both ways. */
+/* Alternating 0.5 s of faint noise and of speech, so the decision goes both ways
+ * (loud noise will not do: the detector does not take it for speech). */
 static void make_stream(int16_t *x)
 {
+    static float speech[NS];
     uint32_t s = 2;
     size_t i;
+    synth_speech(speech, NS);
     for (i = 0; i < NS; i++)
-        x[i] = noise(&s, (i / (50 * FR)) % 2 ? 12000 : 30);
+        x[i] = (int16_t)(noise(&s, 30) +
+                         ((i / (50 * FR)) % 2 ? (int)(3000.0f * speech[i]) : 0));
 }
 
 static void run(code_vad *v, const int16_t *x, out_t *o)
