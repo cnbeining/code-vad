@@ -513,7 +513,7 @@ def babble_block(slices):
             if (name == "babble" or name.startswith("babble@")) and "roc_auc" in s}
 
 
-def evaluate(det, records, labels, waves):
+def evaluate(det, records, labels, waves, transferred_taus=None):
     clips, seconds, has_native = [], 0.0, False
     score_clip(det, np.zeros(SR // 2, np.int16))  # warm-up, not timed
     for rec, (y, ignore), x in zip(records, labels, waves):
@@ -542,14 +542,23 @@ def evaluate(det, records, labels, waves):
         overall["miss_at_fixed_point"] = overall["native"]["miss"]
     slices = {name: slice_metrics([clips[i] for i in idx], taus, det.binary, has_native)
               for name, idx in slices_of(records).items()}
-    return {
+    result = {
         "kind": "binary" if det.binary else "continuous",
         "hop_samples": det.hop,
         "primary_lag": "native" if det.binary else "tau5",
         "global": overall,
         "babble": babble_block(slices),
         "slices": slices,
-    }, seconds
+    }
+    if transferred_taus is not None:
+        def points(group):
+            score, y, _ = pooled(group)
+            return {f"tau{p}": operating_point(score, y, transferred_taus[p])
+                    for p in MISS_PERCENTS}
+        result["transferred"] = {"global": points(headline),
+                                 "slices": {name: points([clips[i] for i in idx])
+                                            for name, idx in slices_of(records).items()}}
+    return result, seconds
 
 
 # --- sizes and RTF -----------------------------------------------------------
@@ -773,6 +782,24 @@ def print_report(report):
     for name, d in res.items():
         print(f"- {name}: {d['size_note']}")
     print_babble(res)
+    real_rows = [[name, num(d["slices"]["real_world"].get("roc_auc")),
+                  num(d["slices"]["real_world"].get("global_tau5", {}).get("fa"))]
+                 for name, d in res.items() if "real_world" in d["slices"]]
+    if real_rows:
+        print("\n## Real-world summary (headline-pool oracle tau5)\n")
+        print(table(["detector", "ROC-AUC", "FA@5"], real_rows))
+    transferred_rows = []
+    for name, d in res.items():
+        if "transferred" not in d:
+            continue
+        t = d["transferred"]
+        for slice_name, points in [("global", t["global"]), *t["slices"].items()]:
+            transferred_rows.append([name, slice_name, *[num(points[f"tau{p}"][k])
+                                     for p in (1, 5) for k in ("tau", "miss", "fa")]])
+    if transferred_rows:
+        print("\n## Dev-transferred thresholds (realized rates)\n")
+        print(table(["detector", "slice", "tau1", "miss@tau1", "FA@tau1",
+                     "tau5", "miss@tau5", "FA@tau5"], transferred_rows))
 
     names = list(next(iter(res.values()))["slices"]) if res else []
     speech = [s for s in names if "roc_auc" in next(iter(res.values()))["slices"][s]]
@@ -881,6 +908,7 @@ def main(argv=None):
     ap.add_argument("--detectors", type=parse_detectors, default="all",
                     help="'all' or a comma-separated list")
     ap.add_argument("--out-json", type=Path)
+    ap.add_argument("--thresholds-from", type=Path, help="dev evaluation JSON with saved global thresholds")
     ap.add_argument("--check-causality", action="store_true",
                     help="run only the causality self-test (no benchmark access)")
     ap.add_argument("--ledger-row", action="store_true",
@@ -902,6 +930,27 @@ def main(argv=None):
         bar = "!" * 72
         print(f"{bar}\n!! LOCKED HOLDOUT RUN. Never tune or iterate on these numbers.\n{bar}",
               flush=True)
+
+    thresholds = None
+    if args.thresholds_from:
+        try:
+            source = json.loads(args.thresholds_from.read_text())
+            if source["bench"]["split"] != "dev":
+                raise ValueError("threshold source must be a dev evaluation")
+            thresholds = {}
+            for name, d in source["detectors"].items():
+                thresholds[name] = {}
+                for p in MISS_PERCENTS:
+                    tau = d["global"][f"global_tau{p}"]["tau"]
+                    if tau is not None and (isinstance(tau, bool) or
+                                            not isinstance(tau, (int, float)) or not np.isfinite(tau)):
+                        raise ValueError(f"invalid tau{p} for {name}")
+                    thresholds[name][p] = tau
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise BenchError(f"invalid threshold source: {e}") from e
+        missing = set(args.detectors) - thresholds.keys()
+        if missing:
+            print("WARNING: no dev thresholds for " + ", ".join(sorted(missing)), file=sys.stderr)
 
     bench = args.bench_dir.resolve()
     if args.out_json and args.out_json.resolve().is_relative_to(bench):
@@ -955,7 +1004,8 @@ def main(argv=None):
     for name in args.detectors:
         version, make = dets.REGISTRY[name]
         det = make()
-        result, seconds = evaluate(det, records, labels, waves)
+        result, seconds = evaluate(det, records, labels, waves,
+                                   None if thresholds is None else thresholds.get(name))
         result["version"] = version()
         result["rtf"] = {"py_rtf": seconds / audio_seconds}
         result.update(sizes(name, det))

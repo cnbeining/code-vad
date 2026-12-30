@@ -18,7 +18,9 @@ def full(nc,jobs=3):
     d=dict(x=[o[0] for o in out],y=[o[1] for o in out],c=[o[2] for o in out],label=[r["class_label"] for r in recs],group=[r["group_id"] for r in recs]); pickle.dump(d,open(p,"wb"),protocol=4); return d
 def wtau(s,w,q): o=np.argsort(s); c=np.cumsum(w[o]); return s[o][np.searchsorted(c,q*c[-1])]
 def wauc(s,y,w):
-    o=np.argsort(s,kind="stable"); s,y,w=s[o],y[o],w[o]; n=np.cumsum(w*~y); return float((w*y*(n-.5*w*~y)).sum()/(w*y).sum()/(w*~y).sum())
+    o=np.argsort(s,kind="stable"); s,y,w=s[o],y[o],w[o]
+    starts=np.r_[0,np.flatnonzero(s[1:]!=s[:-1])+1]; neg=np.add.reduceat(w*~y,starts); pos=np.add.reduceat(w*y,starts)
+    return float((pos*(np.cumsum(neg)-.5*neg)).sum()/pos.sum()/neg.sum())
 class ExtVal:
     def __init__(s,nc,nk,share=.5,data=None):
         s.D, s.V = (load_ext(nc), full(nc)) if data is None else data

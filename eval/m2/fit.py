@@ -14,7 +14,7 @@ EXT=m.Path("/home/beining/data/vad-train-ext")
 DUMP=m.ROOT/"build/dump_cues"; FLAT=m.ROOT/"build/flat"; CLIP=4.0
 PIN="bd07a218f8417159957650b2c2d22d398b28c5306e99e2d84fe45f5fee76fdf0"  # manifest_train.jsonl that passed verify_disjoint.py
 KINDS=["speech_clean","speech_noisy","speech_reverb","whisper","flat","dialogue","singing","music","laughter_nonspeech","noise_steady","impulse","noise_step","hum"]
-# share of the kind model's weight; talking classes add up to one half
+# Kind-model weights: talking 0.795, other 0.620; talking prior 56.18%.
 SHARE={"speech_clean":.18,"speech_noisy":.2,"speech_reverb":.24,"whisper":.005,"flat":.07,"dialogue":.1,"singing":.12,"music":.1,"laughter_nonspeech":.1,"noise_steady":.14,"impulse":.05,"noise_step":.07,"hum":.04}
 
 CACHE=True
