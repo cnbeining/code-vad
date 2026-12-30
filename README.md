@@ -72,11 +72,11 @@ python -m code_vad out.wav --json
 ```
 
 Full reference, input types, and migration from `webrtcvad` and `silero-vad`:
-[docs/python-api.md](docs/python-api.md).
+[docs/python-api.md](https://github.com/cnbeining/code-vad/blob/main/docs/python-api.md).
 
 ## C99 quickstart
 
-The whole API is six functions in [`include/code_vad.h`](include/code_vad.h).
+The whole API is six functions in [`include/code_vad.h`](https://github.com/cnbeining/code-vad/blob/main/include/code_vad.h).
 
 Zero heap, detector in caller memory:
 
@@ -107,8 +107,8 @@ cc -std=c99 -O2 -Iinclude app.c build/libcode_vad.a -lm
 ```
 
 A complete streaming example that reads a WAV file is in
-[examples/stream_wav.c](examples/stream_wav.c). The embedding guide is
-[docs/c-api.md](docs/c-api.md).
+[examples/stream_wav.c](https://github.com/cnbeining/code-vad/blob/main/examples/stream_wav.c). The embedding guide is
+[docs/c-api.md](https://github.com/cnbeining/code-vad/blob/main/docs/c-api.md).
 
 ## Probability and decision
 
@@ -148,8 +148,8 @@ python -m pip install .             # Python package
 ```
 
 Wheel building and release notes are in
-[docs/python-api.md](docs/python-api.md#building-and-releasing).
+[docs/python-api.md](https://github.com/cnbeining/code-vad/blob/main/docs/python-api.md#building-and-releasing).
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](https://github.com/cnbeining/code-vad/blob/main/LICENSE).
