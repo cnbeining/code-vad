@@ -4,7 +4,7 @@ A group (speaker, uploader, artist, synthetic seed) is in one fold. Each fold's 
 it, and its tau5/tau1 come from its own training folds, as cv_dev.py does it. Frames are weighted
 to a fixed mix of sounds, set once: half talking, half not, about what a general VAD meets."""
 from fit import *
-MIX={"speech_clean":(.35,.13),"speech_noisy":(.35,.14),"dialogue":(.30,.07),"whisper":(0,.06),"singing":(0,.15),"music":(0,.13),"laughter_nonspeech":(0,.14),"noise_steady":(0,.08),"impulse":(0,.05),"noise_step":(0,.05)}
+MIX={"speech_clean":(.35,.13),"speech_noisy":(.35,.14),"dialogue":(.30,.07),"whisper":(0,.06),"singing":(0,.15),"music":(0,.13),"laughter_nonspeech":(0,.14),"noise_steady":(0,.08),"impulse":(0,.05),"noise_step":(0,.05),"babble":(0,0)}
 # whisper has a recall requirement of its own (printed), as in eval/probes.py; it does not set the threshold
 def full(nc,jobs=3):
     """every frame of the external clips"""
@@ -42,7 +42,7 @@ class ExtVal:
         S=np.concatenate(P); Y=np.concatenate(y); W=np.concatenate(s.w); h5=np.concatenate([p>=t[0] for p,t in zip(P,T)]); h1=np.concatenate([p>=t[1] for p,t in zip(P,T)]); L=np.repeat([s.V["label"][i] for i in s.idx],[len(q) for q in y])
         r=dict(auc=wauc(S,Y,W),fa5=(W*h5*~Y).sum()/(W*~Y).sum(),miss5=(W*~h5*Y).sum()/(W*Y).sum(),fa1=(W*h1*~Y).sum()/(W*~Y).sum(),miss1=(W*~h1*Y).sum()/(W*Y).sum()); e5=wtau(S[Y],W[Y],.05); r["eq5"]=(W*(S>=e5)*~Y).sum()/(W*~Y).sum()
         r["by"]={c:(h5[(L==c)&~Y].mean() if ((L==c)&~Y).any() else 0) for c in MIX}; r["bys"]={c:1-h5[(L==c)&Y].mean() for c in ("speech_clean","speech_noisy","dialogue","whisper")}
-        rel=[]; 
+        q=L=="babble"; r["babble"]=wauc(S[q],Y[q],np.ones(q.sum())); rel=[]
         for j,p in enumerate(P):
             if s.V["label"][s.idx[j]] in("speech_clean","speech_noisy"):
                 h=p>=T[j][0]
@@ -50,7 +50,7 @@ class ExtVal:
                     if h[t] and t+30<len(h) and not y[j][t+1:t+31].any(): q=np.flatnonzero(~h[t+1:t+31]); rel.append(q[0] if len(q) else 30)
         r["rel"]=float(np.mean(rel))*10; return r
     @staticmethod
-    def line(n,r): return f"{n:34s} EXT-VAL FA5 {r['fa5']:.4f}@{r['miss5']:.3f} eq {r['eq5']:.4f} FA1 {r['fa1']:.3f}@{r['miss1']:.3f} AUC {r['auc']:.4f} release {r['rel']:.0f} ms | "+" ".join(f"{k[:9]} {v:.3f}" for k,v in r["by"].items())+f" | whisper recall {1-r['bys']['whisper']:.3f}"
+    def line(n,r): return f"{n:34s} EXT-VAL FA5 {r['fa5']:.4f}@{r['miss5']:.3f} eq {r['eq5']:.4f} FA1 {r['fa1']:.3f}@{r['miss1']:.3f} AUC {r['auc']:.4f} release {r['rel']:.0f} ms | "+" ".join(f"{k[:9]} {v:.3f}" for k,v in r["by"].items())+f" | babble AUC {r['babble']:.4f} whisper recall {1-r['bys']['whisper']:.3f}"
 class SubModel(Model):
     def __init__(s,D,nk,nc,kd=(),ad=(),**kw):
         s.kk=[i for i in range(nk) if i not in kd]; s.aa=[i for i in range(nk,nc) if i-nk not in ad]; E=ext_sets(D,nk); super().__init__(len(s.kk),E[0][:,s.kk],*E[1:3],E[3][:,[i-nk for i in s.aa]],*E[4:],**kw); s.cols=s.kk+s.aa

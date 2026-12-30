@@ -157,7 +157,7 @@ static void quiet_context_unit(void)
         cv_context_update(&c, 10.0f, &voiced);
         cv_texture_update(&t, 10.0f, &voiced, &some, &moving);
     }
-    CHECK(c.glide > 0.9f && t.mean[CV_CEP + 2] > 4.2f); /* they did move away */
+    CHECK(c.glide > 0.9f && t.mean[CV_CEP + 2] > 4.9f); /* they did move away */
     for (k = 0; k < SEC(30); k++) {
         cv_context_update(&c, 0.0f, &silent);
         cv_texture_update(&t, 0.0f, &silent, &none, &still);
