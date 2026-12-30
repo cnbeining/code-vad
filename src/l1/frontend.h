@@ -16,6 +16,7 @@
 extern const unsigned char cv_band_edge[CV_BANDS + 1];
 
 typedef struct {
+    float re[CV_BINS], im[CV_BINS]; /* the transform itself: phase is kept */
     float power[CV_BINS]; /* one-sided, floored; sums to the mean square */
     float band[CV_BANDS]; /* sums of power[] over ~94-7600 Hz */
 } cv_spectrum;

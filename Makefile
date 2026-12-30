@@ -3,7 +3,9 @@ PYTHON ?= python3
 BUILD := build
 WARN := -std=c99 -Wall -Wextra -Werror
 INC := -Iinclude -Isrc
-REL := $(WARN) -O3 -fPIC $(INC)
+# Speed where the work is per bin (l0..l2), size above: see the size limit.
+OPT = -Os
+REL = $(WARN) $(OPT) -fPIC $(INC)
 SAN := $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
        -fno-omit-frame-pointer $(INC)
 
@@ -19,7 +21,8 @@ LIB_SO := $(BUILD)/libcode_vad.so
 all: lib
 lib: $(LIB_A) $(LIB_SO)
 
-$(BUILD)/rel/%.o: src/%.c $(HDRS)
+$(BUILD)/rel/l0/%.o $(BUILD)/rel/l1/%.o $(BUILD)/rel/l2/%.o: OPT = -O2
+$(BUILD)/rel/%.o: src/%.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(REL) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
@@ -74,7 +77,7 @@ $(BUILD)/test_invariants_san: tests/test_invariants.c $(SRCS) $(HDRS)
 	@mkdir -p $(@D)
 	$(CC) $(SAN) tests/test_invariants.c $(SRCS) -o $@ -lm
 
-# Links the shipped -O3 objects, without ASan, so malloc can be interposed.
+# Links the shipped objects, without ASan, so malloc can be interposed.
 $(BUILD)/test_invariants_alloc: tests/test_invariants.c $(LIB_A) $(HDRS)
 	$(CC) $(WARN) -O3 -fno-builtin -DCV_ALLOC_CHECK $(INC) $< $(LIB_A) -o $@ -lm
 
@@ -91,7 +94,7 @@ test-regressions: $(BUILD)/test_regressions_san
 	$(BUILD)/test_regressions_san
 
 size: lib
-	@echo "release -O3 .text+.rodata (bytes):"
+	@echo "release .text+.rodata (bytes):"
 	@size -A $(LIB_A) | awk '/\(ex / {obj = $$1} $$1 ~ /^\.(text|rodata)/ {n += $$2} \
 	  $$1 == "Total" {printf "  %-14s %5d\n", obj, n; t += n; n = 0} \
 	  END {printf "  libcode_vad.a  %5d (%.2f KiB)\n", t, t / 1024}'
@@ -107,7 +110,7 @@ $(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(HDRS)
 bench-rtf: $(BUILD)/bench_rtf
 	$(BUILD)/bench_rtf $(BENCH_ARGS)
 
-# Per-frame cues of the shipped detector, for eval/fit_scorer.py.
+# Per-frame cues of the shipped detector, for eval/m2/fit.py.
 $(BUILD)/dump_cues: tools/dump_cues.c $(SRCS) $(HDRS)
 	@mkdir -p $(@D)
 	$(CC) $(REL) $(CFLAGS) $< $(filter-out src/l6/%,$(SRCS)) -o $@ -lm

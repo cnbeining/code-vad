@@ -43,7 +43,8 @@ void cv_frontend_reset(cv_frontend *fe)
 void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
                      cv_spectrum *out)
 {
-    float buf[CV_WIN], re[CV_BINS], im[CV_BINS];
+    float buf[CV_WIN];
+    const float *re = out->re, *im = out->im;
     float *newest = fe->history + CV_WIN - CV_FRAME;
     float floor = 0.0f;
     int i, b;
@@ -63,7 +64,7 @@ void cv_frontend_run(cv_frontend *fe, const int16_t in[CV_FRAME],
 
     for (i = 0; i < CV_WIN; i++)
         buf[i] = fe->history[i] * fe->window[i];
-    cv_fft_real(&fe->fft, buf, re, im);
+    cv_fft_real(&fe->fft, buf, out->re, out->im);
     for (i = 0; i < CV_BINS; i++) {
         out->power[i] = fe->scale * (re[i] * re[i] + im[i] * im[i]);
         floor += out->power[i];

@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""Closed-form fit of src/l4/scorer.c: class means and covariances, no descent.
+
+    make dump-cues && .venv/bin/python eval/m2/fit.py            # report on dev
+    .venv/bin/python eval/m2/fit.py --export                     # write src/l4/scorer.c
+
+The classes are estimated on /home/beining/data/vad-train-ext only. dev supplies
+nothing but thresholds, each fold's from the other four folds."""
+import argparse, hashlib, json, pickle, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+from m2eval import *
+EXT=m.Path("/home/beining/data/vad-train-ext"); SNAP=m.ROOT/"build/ext"; EXT=SNAP if (SNAP/"manifest_train.jsonl").exists() else EXT  # a verified copy: the original may be rebuilt
+DUMP=m.ROOT/"build/dump_cues"; FLAT=m.ROOT/"build/flat"; CLIP=4.0
+PIN="bd07a218f8417159957650b2c2d22d398b28c5306e99e2d84fe45f5fee76fdf0"  # manifest_train.jsonl that passed verify_disjoint.py
+KINDS=["speech_clean","speech_noisy","whisper","flat","singing","music","laughter_nonspeech","noise_steady","impulse","noise_step","hum"]
+# share of the kind model's weight; talking classes add up to one half
+SHARE={"speech_clean":.2,"speech_noisy":.2,"whisper":.05,"flat":.03,"singing":.12,"music":.1,"laughter_nonspeech":.1,"noise_steady":.14,"impulse":.05,"noise_step":.07,"hum":.02}
+
+def cue_key():
+    """changes when a cue does, not when the fitted table or the temporal stage does"""
+    h=hashlib.sha256()
+    for f in sorted((m.ROOT/"src").glob("l[01236]/*.[ch]")): h.update(f.read_bytes())
+    return h.hexdigest()
+COLD=.25   # share of a class's weight that goes to its cold starts
+def sizes(): return tuple(map(int,subprocess.run([DUMP,"--cues"],capture_output=True,check=True,text=True).stdout.split()))
+def dump(wave,nc):
+    return np.frombuffer(subprocess.run([DUMP],input=np.asarray(wave).astype("<i2").tobytes(),capture_output=True,check=True).stdout,"<f4").reshape(-1,nc+3)
+def mask(segs,n): return ev.overlap_us([(int(a*1000),int(b*1000)) for a,b in segs],n)>=5000
+
+def load_ext(nc,step=3,jobs=3):
+    p=m.ROOT/f"build/ext_{PIN[:8]}_{cue_key()[:8]}_{step}c.pkl"
+    if p.exists(): return pickle.load(open(p,"rb"))
+    text=(EXT/"manifest_train.jsonl").read_bytes(); dig=hashlib.sha256(text).hexdigest()
+    if dig!=PIN: raise SystemExit(f"vad-train-ext manifest is {dig[:12]}, not the pinned {PIN[:12]}: run its verify_disjoint.py, then pin it")
+    recs=[json.loads(l) for l in text.splitlines()]
+    def one(r):
+        data=(EXT/r["wav_path"]).read_bytes()
+        if hashlib.sha256(data).hexdigest()!=r["sha256"]: raise SystemExit("hash mismatch "+r["clip_id"])
+        x=ev.load_wav(data,dict(r)); o=dump(x,nc)[:,:nc]; n=len(o); return o[::step].copy(),mask(r["speech_segments_ms"],n)[::step],mask(r["class_segments_ms"],n)[::step]
+    def cold(a):
+        """the same clip as a stream that starts 50..400 ms before one of its sounds, 1 s of it"""
+        i,r=a; x=ev.load_wav((EXT/r["wav_path"]).read_bytes(),dict(r)); rng=np.random.default_rng(70000+i); segs=[q for q in r["class_segments_ms"] if q[1]-q[0]>=200]
+        if not segs: return None
+        q=segs[rng.integers(len(segs))]; lead=int(rng.uniform(50,400)); st=max(q[0]-lead,0); w=x[st*16:st*16+20800]
+        if i%2: w=np.r_[np.zeros(16*lead,np.int16),x[q[0]*16:q[0]*16+16000]]; st=q[0]-lead   # out of digital silence
+        o=dump(w,nc)[:,:nc]; n=len(o); sh=lambda S:mask([[max(u-st,0),v-st] for u,v in S if v>st],n); return o.copy(),sh(r["speech_segments_ms"])&(np.arange(n)*10>=(q[0]-st if i%2 else 0)),sh(r["class_segments_ms"])
+    with ThreadPoolExecutor(jobs) as ex: out=list(ex.map(one,recs)); extra=list(ex.map(cold,enumerate(recs)))
+    for r,e in list(zip(recs,extra)):
+        if e is not None: out.append(e); recs.append({"class_label":r["class_label"],"group_id":r["group_id"],"cold":1})
+    for k in range(60):  # steady harmonic hum: mains, motors, fans. No parameter of a probe is copied
+        g=np.random.default_rng(80000+k); t=np.arange(64000)/16000; f0=g.uniform(45,240); h=np.arange(1,g.integers(4,20)); a=h**-g.uniform(0,1.5)*g.uniform(.3,1,len(h)); x=(a[:,None]*np.sin(2*np.pi*f0*h[:,None]*t+g.uniform(0,6.28,len(h))[:,None])).sum(0)
+        x=x/np.sqrt(np.mean(x*x))+g.standard_normal(len(t))*10**(-g.uniform(5,50)/20); x*=32768*10**(-g.uniform(20,45)/20)
+        o=dump(np.clip(x,-32767,32767),nc)[:,:nc]; y=np.zeros(len(o[::step]),bool); out.append((o[::step].copy(),y,~y)); recs.append({"class_label":"hum","group_id":f"hum/{k}"})
+    d={"X":np.concatenate([o[0] for o in out]),"y":np.concatenate([o[1] for o in out]),"c":np.concatenate([o[2] for o in out]),"clip":np.repeat(np.arange(len(out)),[len(o[1]) for o in out]),
+       "label":np.array([r["class_label"] for r in recs]),"group":np.array([r["group_id"] for r in recs]),"cold":np.array(["cold" in r for r in recs]),"digest":dig,"step":step}
+    pickle.dump(d,open(p,"wb"),protocol=4); return d
+
+def group_weights(cls,grp,share,cap=8.):
+    """each class its share; groups equal within a class, none more than cap times its natural weight"""
+    w=np.zeros(len(cls))
+    for c,s in share.items():
+        q=np.flatnonzero(cls==c)
+        if not len(q): continue
+        g,inv,n=np.unique(grp[q],return_inverse=True,return_counts=True); v=np.minimum(1/len(g)/n,cap/len(q))[inv]; w[q]=s*v/v.sum()
+    return w
+
+class Model:
+    """standardise, clip, project on nd discriminants, one full Gaussian per class; plus the active discriminant"""
+    def __init__(s,nk,kx,kc,kw,ax,ay,aw,nd=8,shrink=.05,alpha=.3,talk=4):
+        s.nk=nk; f=lambda x,w:(w@x/w.sum(),np.sqrt(w@(x-w@x/w.sum())**2/w.sum())+1e-6)
+        s.mu,s.sd=f(kx,kw); z=np.clip((kx-s.mu)/s.sd,-CLIP,CLIP); n=z.shape[1]; ids=np.unique(kc); W=np.zeros((n,n)); M=[];P=[]
+        for k in ids: q=kc==k; w=kw[q]/kw[q].sum(); mm=w@z[q]; d=z[q]-mm; W+=kw[q].sum()*((d*w[:,None]).T@d); M.append(mm);P.append(kw[q].sum())
+        P=np.array(P)/sum(P); W/=kw.sum(); W=(1-shrink)*W+shrink*np.eye(n)*np.trace(W)/n; M=np.array(M); m0=P@M; Bt=((M-m0)*P[:,None]).T@(M-m0)
+        L=np.linalg.inv(np.linalg.cholesky(W)); e,U=np.linalg.eigh(L@Bt@L.T); s.A=L.T@U[:,::-1][:,:nd]; y=z@s.A; s.c=[];s.U=[];s.off=[]; s.talk=int((ids<talk).sum())
+        for k,p in zip(ids,P):
+            q=kc==k; w=kw[q]/kw[q].sum(); mm=w@y[q]; d=y[q]-mm; S=(1-alpha)*np.eye(y.shape[1])+alpha*((d*w[:,None]).T@d); I=np.linalg.inv(np.linalg.cholesky(S)); s.c.append(mm); s.U.append(I); s.off.append(np.log(p)+np.log(np.diag(I)).sum())
+        s.c,s.U,s.off=map(np.array,(s.c,s.U,s.off))
+        s.amu,s.asd=f(ax,aw); z=np.clip((ax-s.amu)/s.asd,-CLIP,CLIP); a1,a0=[aw[q]@z[q]/aw[q].sum() for q in (ay,~ay)]; n=z.shape[1]
+        S=sum(((z[q]-mm)*aw[q][:,None]).T@(z[q]-mm) for q,mm in ((ay,a1),(~ay,a0)))/aw.sum(); S=.98*S+.02*np.eye(n)*np.trace(S)/n
+        s.w=np.linalg.solve(S,a1-a0); s.b=float(-.5*(a1+a0)@s.w+np.log(aw[ay].sum()/aw[~ay].sum()))
+    def kind(s,x):
+        y=np.clip((x[:,:s.nk]-s.mu)/s.sd,-CLIP,CLIP)@s.A; g=np.array([o-.5*(((y-c)@U.T)**2).sum(1) for c,U,o in zip(s.c,s.U,s.off)]); l=lambda a:np.logaddexp.reduce(a,0); return l(g[:s.talk])-l(g[s.talk:])
+    def active(s,x): return np.clip((x[:,s.nk:]-s.amu)/s.asd,-CLIP,CLIP)@s.w+s.b
+
+def temporal(xs,M):
+    """src/l5/temporal.c on many clips at once; its constants are read from there"""
+    c=cu.constants("src/l5/temporal.c"); ks=[M.kind(x) for x in xs]; n=max(map(len,ks)); K=np.zeros((n,len(ks))); A=np.full((n,len(ks)),-30.); V=np.zeros((n,len(ks)))
+    for i,x in enumerate(xs): K[:len(x),i]=ks[i]; A[:len(x),i]=M.active(x); V[:len(x),i]=np.minimum(1,x[:,0]/c["DEAD"])
+    now=logistic(A); L=np.full(len(ks),np.log(c["START"]/c["STOP"])); p=np.zeros(len(ks)); fresh=np.ones(len(ks)); o=np.zeros_like(K)
+    for t in range(n):
+        e=np.exp(L); k=np.clip(c["FRAME_WORTH"]*(1+c["FRESH_BONUS"]*fresh)*K[t],-c["EVIDENCE_MAX"],c["EVIDENCE_MAX"])*now[t]*V[t]
+        fresh=fresh*(1-c["FRESH_USED"]*now[t])+c["FRESH_BACK"]*(1-now[t])*(1-fresh); L=k+np.log(((1-c["STOP"])*e+c["START"])/(c["STOP"]*e+1-c["START"]))
+        v=logistic(L)*now[t]; p=p+np.where(v>p,c["ATTACK"],c["RELEASE"])*(v-p); o[t]=p
+    return [o[:len(k),i] for i,k in enumerate(ks)]
+
+def ext_sets(D,nk,share=SHARE,babble_active=True):
+    lab=D["label"][D["clip"]]; grp=D["group"][D["clip"]]; X=D["X"]; on=X[:,0]>np.log1p(.5); talk=np.isin(lab,KINDS[:4])
+    cls=np.full(len(lab),-1)
+    for i,k in enumerate(KINDS):
+        q=lab==k; cls[q&(D["y"] if i<4 else D["c"])&on]=i
+    cls[(lab=="speech_noisy")&~D["y"]&on]=7   # noise between the words
+    for i,c in enumerate(KINDS):
+        if share[c]<=0: cls[cls==i]=-1
+    k=cls>=0; name=np.array(KINDS)[cls[k]]; kw=group_weights(name,grp[k],share)
+    al=["speech_clean","speech_noisy","whisper"]+(["babble"] if babble_active else []); a=np.isin(lab,al); aw=group_weights(lab[a],grp[a],{c:1/len(al) for c in al})
+    co=D["cold"][D["clip"]][k]
+    for c in np.unique(cls[k]):  # cold starts: COLD of each class
+        q=cls[k]==c; ca,cb=kw[q&co].sum(),kw[q&~co].sum()
+        if ca>0 and cb>0: kw[q&co]*=COLD*(ca+cb)/ca; kw[q&~co]*=(1-COLD)*(ca+cb)/cb
+    return X[k][:,:nk].astype(np.float64),cls[k],kw,X[a][:,nk:].astype(np.float64),D["y"][a],aw
+
+def dev_cues(dev,nc):
+    so=cue_key(); p=m.ROOT/f"build/dev_{so[:8]}.pkl"
+    if p.exists(): return pickle.load(open(p,"rb"))
+    F={c:dump(w,nc)[:,:nc].astype(np.float64) for c,w in dev.waves.items()}; pickle.dump(F,open(p,"wb"),protocol=4); return F
+def report(B,F,fit,name):
+    """fit: training clips of dev -> Model. The shipped recipe ignores them"""
+    return B.nested(fit,lambda M,ids:temporal([F[c] for c in ids],M),name=name)
+
+def export(M):
+    lit=lambda v:f"{v:.6g}" if any(ch in f"{v:.6g}" for ch in ".e") else f"{v:.6g}.0"
+    row=lambda a:"{"+", ".join(lit(float(v))+"f" for v in a)+"}"
+    nd=M.A.shape[1]; T=np.tril_indices(nd); p=m.ROOT/"src/l4/scorer.c"; s=p.read_text(); a,r=s.split("/* fit.py: begin */\n"); r=r.split("/* fit.py: end */\n")[1]
+    block=lambda n,rows:f"static const float {n} = {{\n"+"".join("    "+row(x)+",\n" for x in rows)+"};\n"
+    t=f"#define DIMS {nd}\n#define CLASSES {len(M.c)}\n#define TALKING {M.talk}\n"
+    t+=f"static const float mean[CV_CUES] = {row(np.r_[M.mu,M.amu])};\nstatic const float per_sd[CV_CUES] = {row(np.r_[1/M.sd,1/M.asd])};\n"
+    t+=block("axis[CV_KIND_CUES][DIMS]",M.A)+block("centre[CLASSES][DIMS]",M.c)+block("whiten[CLASSES][DIMS * (DIMS + 1) / 2]",[U[T] for U in M.U])
+    t+=f"static const float offset[CLASSES] = {row(M.off)};\nstatic const float active[CV_CUES - CV_KIND_CUES] = {row(M.w)};\n#define ACTIVE_BIAS {lit(M.b)}f\n"
+    p.write_text(a+"/* fit.py: begin */\n"+t+"/* fit.py: end */\n"+r)
+
+if __name__=="__main__":
+    ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument("--export",action="store_true"); a=ap.parse_args()
+    nc,nk=sizes(); D=load_ext(nc); M=Model(nk,*ext_sets(D,nk)); print("vad-train-ext manifest",D["digest"],"|",len(D["y"]),"frames")
+    dev=cu.Dev(); B=Bench(dev); r=report(B,dev_cues(dev,nc),lambda tr:M,"external fit, dev held out"); print("tau5 by fold"," ".join(f"{t:.4f}" for t in r["sys"]["tau5"]))
+    if a.export: export(M)

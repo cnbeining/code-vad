@@ -13,6 +13,7 @@
 
 #include "code_vad.h"
 #include "l3/context.h"
+#include "l3/texture.h"
 
 #define FR CODE_VAD_FRAME_SAMPLES
 #define SR CODE_VAD_SAMPLE_RATE
@@ -179,28 +180,36 @@ static void mid_speech_start(void)
 static void quiet_context_unit(void)
 {
     cv_context fresh, c;
-    cv_pitch silent = {0.0f, 0, 0}, voiced = {0.9f, 1, 0};
-    cv_spectral still = {0.0f, 0.0f, 0.0f}, moving = {5.0f, 0.8f, 3.0f};
-    int k;
+    cv_pitch silent = {0}, voiced = {.voicing = 0.9f, .glide = 1};
+    cv_spectral still = {0.0f, 0.0f}, moving = {5.0f, 3.0f};
+    cv_texture fresh_t, t;
+    cv_shape none = {.speed = 0.0f}, some = {.cep = {9.0f}, .centroid = 7.0f, .speed = 3.0f};
+    int i, k;
 
     cv_context_reset(&fresh);
     cv_context_reset(&c);
-    for (k = 0; k < SEC(20); k++)
+    cv_texture_reset(&fresh_t);
+    cv_texture_reset(&t);
+    for (k = 0; k < SEC(20); k++) {
         cv_context_update(&c, k % 2 ? -0.5f : 0.0f, &silent, &still);
+        cv_texture_update(&t, k % 2 ? -0.5f : 0.0f, &silent, &none, &still);
+    }
     CHECK(!memcmp(&c, &fresh, sizeof(c)));
+    CHECK(!memcmp(&t, &fresh_t, sizeof(t)));
 
-    for (k = 0; k < SEC(3); k++)
+    for (k = 0; k < SEC(3); k++) {
         cv_context_update(&c, 10.0f, &voiced, &moving);
-    CHECK(c.glide > 0.9f && c.flux_db > 4.9f); /* it did move away */
-    for (k = 0; k < SEC(30); k++)
+        cv_texture_update(&t, 10.0f, &voiced, &some, &moving);
+    }
+    CHECK(c.glide > 0.9f && t.fast[0] > 8.5f); /* they did move away */
+    for (k = 0; k < SEC(40); k++) {
         cv_context_update(&c, 0.0f, &silent, &still);
+        cv_texture_update(&t, 0.0f, &silent, &none, &still);
+    }
     CHECK(fabsf(c.glide - fresh.glide) < 1e-3f);
-    CHECK(fabsf(c.voicing - fresh.voicing) < 1e-3f);
-    CHECK(fabsf(c.voicing_var - fresh.voicing_var) < 1e-3f);
-    CHECK(fabsf(c.flux_db - fresh.flux_db) < 1e-3f);
-    CHECK(fabsf(c.persistence - fresh.persistence) < 1e-3f);
-    CHECK(fabsf(c.held - fresh.held) < 1e-3f);
     CHECK(fabsf(c.concentration - fresh.concentration) < 1e-3f);
+    for (i = 0; i < CV_TX_SIGNALS; i++)
+        CHECK(fabsf(t.mean[i] - fresh_t.mean[i]) < 1e-2f);
 }
 
 /* B, through the ABI: the first utterance must not be found later, or less,

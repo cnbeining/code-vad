@@ -1,6 +1,7 @@
 """Leak-free outer-fold evaluation (protocol of 4315b3c:eval/fit_scorer.py::as_system).
 Fold k's model is fitted on the other four folds, scored on those four folds, and
 its tau1/tau5 come from those scores only. Nothing is fitted on stitched scores."""
+import sys
 import m2lib as m, numpy as np
 cu, cv, ev = m.cu, m.cv, m.ev
 

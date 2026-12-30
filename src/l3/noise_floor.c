@@ -25,6 +25,7 @@
 #define XI_MIN 0.03f
 #define GAMMA_MAX 1000.0f
 #define LLR_MAX 20.0f
+#define SNR_MAX 1e4f
 #define PRESENT_LLR 0.5f   /* a band this likely to hold speech stops adapting */
 
 void cv_noise_floor_reset(cv_noise_floor *nf)
@@ -191,6 +192,8 @@ void cv_noise_floor_update(cv_noise_floor *nf, const float band[CV_BANDS],
             update_band(nf, b, band[b], starting, learn, pitch->glide);
         if (b >= CV_LLR_BAND_LO && b < CV_LLR_BAND_HI)
             out->llr += llr;
+        out->snr[b] = band[b] / nf->noise[b];
+        out->snr[b] = logf(1.0f + (out->snr[b] < SNR_MAX ? out->snr[b] : SNR_MAX));
     }
     out->llr /= CV_LLR_BAND_HI - CV_LLR_BAND_LO;
     if (!starting)

@@ -1,55 +1,51 @@
+#include <math.h>
 #include <string.h>
 
 #include "l0/mathx.h"
 #include "l5/temporal.h"
 
-/* Every constant here is tunable: chosen with the dev split in Phase 1. */
-/* Envelope of the evidence: instant rise, hold, then exponential release. */
-#define ENV_SLOPE 4.0f
-#define ENV_MID 0.6f
-#define ENV_HOLD 5        /* frames */
-#define ENV_RELEASE 0.65f /* per frame */
-#define ENV_FLOOR 0.03f   /* keeps the ranking of quiet frames */
-/* One-pole smoothing of the probability. It lowers a lone click's peak but
- * does not keep the click out of the decision. */
+/* Every constant here is tunable: chosen with the dev split and the probes. */
+/* Neighbouring frames share most of their signal, so each counts for little;
+ * the first ones of a new sound are news and count up to four times as much. */
+#define FRAME_WORTH 0.06f
+#define FRESH_BONUS 3.0f
+#define FRESH_USED 0.15f  /* per sounding frame */
+#define FRESH_BACK 0.02f  /* per quiet frame */
+#define EVIDENCE_MAX 8.0f
+#define DEAD 0.05f        /* with less evidence of any sound, no vote */
+/* Chance per frame that talking starts, or stops. */
+#define START 0.0035f
+#define STOP 0.006f
 #define ATTACK 0.7f
 #define RELEASE 0.8f
 /* Decision hysteresis. */
-#define ON 0.2f
-#define OFF 0.1f
-#define HANG_FRAMES 3
+#define ON 0.06f
+#define OFF 0.054f
 
 void cv_temporal_reset(cv_temporal *t)
 {
     memset(t, 0, sizeof(*t));
+    t->talking = logf(START / STOP);
+    t->fresh = 1.0f;
 }
 
-float cv_temporal_update(cv_temporal *t, float score, float llr, int *decision)
+float cv_temporal_update(cv_temporal *t, float kind, float active,
+                         float evidence, int *decision)
 {
-    float level = cv_logistic(ENV_SLOPE * (cv_evidence(llr) - ENV_MID));
-    float p;
+    float now = cv_logistic(active), odds = expf(t->talking), p;
 
-    if (level >= t->envelope) {
-        t->envelope = level;
-        t->quiet = 0;
-    } else if (++t->quiet > ENV_HOLD) {
-        t->quiet = ENV_HOLD; /* stays saturated */
-        t->envelope *= ENV_RELEASE;
-        if (t->envelope < level)
-            t->envelope = level;
-    }
+    kind *= FRAME_WORTH * (1.0f + FRESH_BONUS * t->fresh);
+    kind = kind > EVIDENCE_MAX ? EVIDENCE_MAX : kind;
+    kind = kind < -EVIDENCE_MAX ? -EVIDENCE_MAX : kind;
+    kind *= now * (evidence < DEAD ? evidence / DEAD : 1.0f);
+    t->fresh = t->fresh * (1.0f - FRESH_USED * now) +
+               FRESH_BACK * (1.0f - now) * (1.0f - t->fresh);
+    t->talking = kind + logf(((1.0f - STOP) * odds + START) /
+                             (STOP * odds + 1.0f - START));
 
-    p = score * (ENV_FLOOR + (1.0f - ENV_FLOOR) * t->envelope);
+    p = cv_logistic(t->talking) * now;
     t->prob += (p > t->prob ? ATTACK : RELEASE) * (p - t->prob);
-
-    if (t->prob >= ON || (t->active && t->prob >= OFF)) {
-        t->active = 1;
-        t->hang = HANG_FRAMES;
-    } else if (t->hang > 0) {
-        t->hang--;
-    } else {
-        t->active = 0;
-    }
+    t->active = t->prob >= (t->active ? OFF : ON);
     *decision = t->active;
     return t->prob;
 }
