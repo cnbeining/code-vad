@@ -7,3 +7,8 @@ __pycache__/
 .pytest_cache/
 .alma-snapshots/
 .worktrees/
+dist/
+*.egg-info/
+*.pyd
+*.dylib
+*.dll
