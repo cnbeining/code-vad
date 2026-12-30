@@ -15,15 +15,15 @@
 #define DEAD 0.05f        /* with less evidence of any sound, no vote */
 /* Chance per frame that talking starts, or stops. */
 #define START 0.0035f
-#define STOP 0.006f
+#define STOP 0.012f
 /* Log-odds of talking before anything was heard: lower than after a quiet spell,
  * so that a stream which opens on a hum or a crowd is heard out first. */
 #define COLD -2.0f
 #define ATTACK 0.7f
 #define RELEASE 0.95f
 /* Decision hysteresis. */
-#define ON 0.0675f
-#define OFF 0.061f
+#define ON 0.0570383f
+#define OFF 0.0515457f
 
 void cv_temporal_reset(cv_temporal *t)
 {
