@@ -1,11 +1,21 @@
 /* Speech-like test signal, deterministic: syllables at the pace of talking (4 to
  * 5 a second), each a stop, fricative, nasal or glide and then a vowel whose
  * formants move, on a pitch that falls through each phrase, with breath noise,
- * jitter and shimmer. Shaped on measurements of clean read speech, not on what a
- * detector makes of it: 19 of 20 bands of its long-term spectrum lie within the
- * 5th to 95th percentile over talkers, and its rates of spectral change within the
- * 2nd to 98th over frames. (A buzz with slowly drifting formants and no consonants
- * is a held note, not speech, and is rejected by design.) */
+ * jitter and shimmer. Matched to clean read speech: 19 of 20 bands of its
+ * long-term spectrum lie within the 5th to 95th percentile over talkers, and its
+ * rates of spectral change within the 2nd to 98th over frames. (The spectrum was
+ * matched after a first version, 10 to 17 dB short from 600 to 2300 Hz, had failed
+ * regression A at 10 dB SNR.)
+ *
+ * It stands in for the voice these tests had up to e26a948: a jittered pulse
+ * train through two slowly drifting formants, without consonants. That voice is
+ * not an invalid one. On the clips of regressions A to C Silero v5 gives it a
+ * median probability of 0.98 to 0.99, Silero v6 0.82 to 0.99 and TEN VAD 0.54 to
+ * 0.76 (real clean voices: 1.00, 1.00, 0.94; white noise: 0.00, 0.00, 0.13). This
+ * detector decides only 4 to 15 % of it when it is clean, and 97 to 99 % at 10 dB
+ * SNR: a known gap in recall. Its spectrum changes about four times slower than
+ * that of read speech, and the cues that measure this account for most of the
+ * gap. eval/m2/stimulus.py makes these measurements. */
 #ifndef CV_TESTS_SYNTH_SPEECH_H
 #define CV_TESTS_SYNTH_SPEECH_H
 

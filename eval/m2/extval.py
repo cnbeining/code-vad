@@ -9,11 +9,12 @@ MIX={"speech_clean":(.35,.13),"speech_noisy":(.35,.14),"dialogue":(.30,.07),"whi
 def full(nc,jobs=3):
     """every frame of the external clips"""
     p=m.ROOT/f"build/full_{PIN[:8]}_{cue_key()[:8]}_{hashlib.sha256(inspect.getsource(dialogues).encode()).hexdigest()[:6]}.pkl"
-    if p.exists(): return pickle.load(open(p,"rb"))
-    text=(EXT/"manifest_train.jsonl").read_bytes(); assert hashlib.sha256(text).hexdigest()==PIN; recs=[json.loads(l) for l in text.splitlines()]; recs=[r for r in recs if r["class_label"] in MIX]
-    def one(r): o=dump(ev.load_wav((EXT/r["wav_path"]).read_bytes(),dict(r)),nc)[:,:nc].copy(); return o,mask(r["speech_segments_ms"],len(o)),mask(r["class_segments_ms"],len(o))
+    recs=manifest()
+    if CACHE and p.exists(): return pickle.load(open(p,"rb"))
+    everything=recs; recs=[r for r in recs if r["class_label"] in MIX]
+    def one(r): o=dump(wav(r),nc)[:,:nc].copy(); return o,mask(r["speech_segments_ms"],len(o)),mask(r["class_segments_ms"],len(o))
     with ThreadPoolExecutor(jobs) as ex: out=list(ex.map(one,recs))
-    dl=dialogues([json.loads(l) for l in text.splitlines()]); out+=[(dump(x,nc)[:,:nc].copy(),y,y) for x,y,_ in dl]; recs+=[dict(class_label="dialogue",group_id=g) for *_,g in dl]
+    dl=dialogues(everything); out+=[(dump(x,nc)[:,:nc].copy(),y,y) for x,y,_ in dl]; recs+=[dict(class_label="dialogue",group_id=g) for *_,g in dl]
     d=dict(x=[o[0] for o in out],y=[o[1] for o in out],c=[o[2] for o in out],label=[r["class_label"] for r in recs],group=[r["group_id"] for r in recs]); pickle.dump(d,open(p,"wb"),protocol=4); return d
 def wtau(s,w,q): o=np.argsort(s); c=np.cumsum(w[o]); return s[o][np.searchsorted(c,q*c[-1])]
 def wauc(s,y,w):

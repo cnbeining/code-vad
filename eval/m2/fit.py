@@ -3,18 +3,49 @@
 
     make dump-cues && .venv/bin/python eval/m2/fit.py            # report on dev
     .venv/bin/python eval/m2/fit.py --export                     # write src/l4/scorer.c
+    .venv/bin/python eval/m2/fit.py --no-cache DIR --export-to F # the table from the WAVs alone; dev is not opened
 
 The classes are estimated on /home/beining/data/vad-train-ext only. dev supplies
 nothing but thresholds, each fold's from the other four folds."""
-import argparse, hashlib, inspect, json, pickle, subprocess, sys
+import argparse, hashlib, inspect, json, os, pickle, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from m2eval import *
-EXT=m.Path("/home/beining/data/vad-train-ext"); SNAP=m.ROOT/"build/ext"; EXT=SNAP if (SNAP/"manifest_train.jsonl").exists() else EXT  # a verified copy: the original may be rebuilt
+EXT=m.Path("/home/beining/data/vad-train-ext")
 DUMP=m.ROOT/"build/dump_cues"; FLAT=m.ROOT/"build/flat"; CLIP=4.0
 PIN="bd07a218f8417159957650b2c2d22d398b28c5306e99e2d84fe45f5fee76fdf0"  # manifest_train.jsonl that passed verify_disjoint.py
 KINDS=["speech_clean","speech_noisy","speech_reverb","whisper","flat","dialogue","singing","music","laughter_nonspeech","noise_steady","impulse","noise_step","hum"]
 # share of the kind model's weight; talking classes add up to one half
 SHARE={"speech_clean":.18,"speech_noisy":.2,"speech_reverb":.24,"whisper":.005,"flat":.07,"dialogue":.1,"singing":.12,"music":.1,"laughter_nonspeech":.1,"noise_steady":.14,"impulse":.05,"noise_step":.07,"hum":.04}
+
+CACHE=True
+
+def manifest():
+    """the records of vad-train-ext, once its manifest has been checked against PIN"""
+    text=(EXT/"manifest_train.jsonl").read_bytes(); dig=hashlib.sha256(text).hexdigest()
+    if dig!=PIN: raise SystemExit(f"vad-train-ext manifest is {dig[:12]}, not the pinned {PIN[:12]}: run its verify_disjoint.py, then pin it")
+    return [json.loads(l) for l in text.splitlines()]
+VERIFIED=set()
+def wav(r):
+    """samples of one external clip, checked against the manifest on every read"""
+    data=(EXT/r["wav_path"]).read_bytes()
+    if hashlib.sha256(data).hexdigest()!=r["sha256"]: raise SystemExit("hash mismatch "+r["clip_id"])
+    VERIFIED.add(r["clip_id"]); return ev.load_wav(data,dict(r))
+def clean_room(scratch):
+    """Nothing made earlier is used: the cue extractor is compiled, and the flat-pitch clips and all cues are made again, in `scratch`,
+    which must be empty. From here on this process and its workers cannot open build/ or vad-bench."""
+    global CACHE,DUMP,FLAT
+    scratch=m.Path(scratch).resolve(); scratch.mkdir(parents=True,exist_ok=True)
+    if any(scratch.iterdir()): raise SystemExit(f"{scratch} is not empty")
+    shut=[str((m.ROOT/"build").resolve()),str(m.Path(ev.DEFAULT_BENCH).resolve())]
+    def guard(event,args):
+        if event in("open","os.listdir","os.scandir") and args and isinstance(args[0],(str,bytes,m.Path)):
+            q=os.path.realpath(os.fsdecode(args[0]))
+            if any(q==d or q.startswith(d+"/") for d in shut): raise PermissionError(f"clean room: {q}")
+    manifest(); subprocess.run(["make","-s","-C",str(m.ROOT),f"BUILD={scratch}/build",f"{scratch}/build/dump_cues"],check=True)
+    CACHE,DUMP,FLAT=False,scratch/"build/dump_cues",scratch/"flat"; sys.addaudithook(guard)
+    try: open(m.ROOT/"build/clean-room-control"); raise SystemExit("the guard does not work")
+    except PermissionError: pass
+    import flat; print(flat.make(FLAT),"flat-pitch clips made; no cache read or written",flush=True)
 
 def cue_key():
     """changes when a cue does, not when the fitted table or the temporal stage does"""
@@ -38,7 +69,7 @@ def dialogues(recs,n=120):
         g=np.random.default_rng(60000+i); who=[pool[i%3][j] for j in g.choice(len(pool[i%3]),g.integers(2,4),replace=False)]; parts=[]; talk=[]
         x=np.zeros(int(g.uniform(.2,1.5)*16000)); y=np.zeros(len(x),bool); cut=[]
         for r in who:
-            w=ev.load_wav((EXT/r["wav_path"]).read_bytes(),dict(r)).astype(np.float64); S=[q for q in r["speech_segments_ms"] if q[1]-q[0]>400]; w/=np.sqrt(np.mean(np.concatenate([w[a*16:b*16] for a,b in S])**2)); cut.append([w[a*16:b*16] for a,b in S]); talk.append(10**(-g.uniform(0,18)/20))
+            w=wav(r).astype(np.float64); S=[q for q in r["speech_segments_ms"] if q[1]-q[0]>400]; w/=np.sqrt(np.mean(np.concatenate([w[a*16:b*16] for a,b in S])**2)); cut.append([w[a*16:b*16] for a,b in S]); talk.append(10**(-g.uniform(0,18)/20))
         for turn in range(int(g.integers(5,9))):
             j=turn%len(who); u=cut[j][g.integers(len(cut[j]))][:int(g.uniform(.6,3.5)*16000)]*talk[j]; gap=int(max(0,g.uniform(-.1,.6))*16000); x=np.r_[x,u,np.zeros(gap)]; y=np.r_[y,np.ones(len(u),bool),np.full(gap,gap<3200)]   # gaps under 200 ms are speech, as in the labels
         x=x+np.convolve(g.standard_normal(len(x)),[1,g.uniform(0,.95)],"same")*10**(-g.uniform(15,50)/20); x*=32768*10**(-g.uniform(18,32)/20)/np.sqrt(np.mean(x*x)); m_=len(x)//160
@@ -46,22 +77,21 @@ def dialogues(recs,n=120):
     return out
 
 def load_ext(nc,step=3,jobs=3):
+    recs=manifest()   # verified first: a cache is only opened for a dataset known to be the pinned one
     # the key covers this loader and the flat clips: a stale cache once hid a class that had gone missing here
     own=hashlib.sha256(inspect.getsource(load_ext).encode()+inspect.getsource(dialogues).encode()+b"".join(q.read_bytes() for q in sorted(FLAT.glob("*")))).hexdigest()
     p=m.ROOT/f"build/ext_{PIN[:8]}_{cue_key()[:8]}_{own[:8]}.pkl"
-    if p.exists(): return pickle.load(open(p,"rb"))
-    text=(EXT/"manifest_train.jsonl").read_bytes(); dig=hashlib.sha256(text).hexdigest()
-    if dig!=PIN: raise SystemExit(f"vad-train-ext manifest is {dig[:12]}, not the pinned {PIN[:12]}: run its verify_disjoint.py, then pin it")
-    recs=[json.loads(l) for l in text.splitlines()]
+    if CACHE and p.exists():
+        d=pickle.load(open(p,"rb"))
+        if d["digest"]!=PIN: raise SystemExit(f"{p} was made from another manifest")
+        return d
     for r in recs:  # a room is a condition of its own
         if r["class_label"].startswith("speech_") and r["subcategory"].endswith("reverberant"): r["class_label"]="speech_reverb"
     def one(r):
-        data=(EXT/r["wav_path"]).read_bytes()
-        if hashlib.sha256(data).hexdigest()!=r["sha256"]: raise SystemExit("hash mismatch "+r["clip_id"])
-        x=ev.load_wav(data,dict(r)); o=dump(x,nc)[:,:nc]; n=len(o); return o[::step].copy(),mask(r["speech_segments_ms"],n)[::step],mask(r["class_segments_ms"],n)[::step]
+        x=wav(r); o=dump(x,nc)[:,:nc]; n=len(o); return o[::step].copy(),mask(r["speech_segments_ms"],n)[::step],mask(r["class_segments_ms"],n)[::step]
     def cold(a):
         """the same clip as a stream that starts 50..400 ms before one of its sounds, 1 s of it"""
-        i,r=a; x=ev.load_wav((EXT/r["wav_path"]).read_bytes(),dict(r)); rng=np.random.default_rng(70000+i); segs=[q for q in r["class_segments_ms"] if q[1]-q[0]>=200]
+        i,r=a; x=wav(r); rng=np.random.default_rng(70000+i); segs=[q for q in r["class_segments_ms"] if q[1]-q[0]>=200]
         if not segs: return None
         q=segs[rng.integers(len(segs))]; lead=int(rng.uniform(50,400)); st=max(q[0]-lead,0); w=x[st*16:st*16+20800]
         if i%2: w=np.r_[np.zeros(16*lead,np.int16),x[q[0]*16:q[0]*16+16000]]; st=q[0]-lead   # out of digital silence
@@ -79,8 +109,9 @@ def load_ext(nc,step=3,jobs=3):
     for x,y,g in dialogues([r for r in recs if "wav_path" in r]):
         o=dump(x,nc)[:,:nc]; out.append((o[::step].copy(),y[::step],y[::step])); recs.append({"class_label":"dialogue","group_id":g})
     d={"X":np.concatenate([o[0] for o in out]),"y":np.concatenate([o[1] for o in out]),"c":np.concatenate([o[2] for o in out]),"clip":np.repeat(np.arange(len(out)),[len(o[1]) for o in out]),
-       "label":np.array([r["class_label"] for r in recs]),"group":np.array([r["group_id"] for r in recs]),"cold":np.array(["cold" in r for r in recs]),"digest":dig,"step":step}
-    pickle.dump(d,open(p,"wb"),protocol=4); return d
+       "label":np.array([r["class_label"] for r in recs]),"group":np.array([r["group_id"] for r in recs]),"cold":np.array(["cold" in r for r in recs]),"digest":PIN,"step":step}
+    if CACHE: pickle.dump(d,open(p,"wb"),protocol=4)
+    return d
 
 def group_weights(cls,grp,share,cap=8.):
     """each class its share; groups equal within a class, none more than cap times its natural weight"""
@@ -151,7 +182,7 @@ def report(B,F,fit,name):
     """fit: training clips of dev -> Model. The shipped recipe ignores them"""
     return B.nested(fit,lambda M,ids:temporal([F[c] for c in ids],M),name=name)
 
-def export(M):
+def export(M,out=None):
     lit=lambda v:f"{v:.6g}" if any(ch in f"{v:.6g}" for ch in ".e") else f"{v:.6g}.0"
     row=lambda a:"{"+", ".join(lit(float(v))+"f" for v in a)+"}"
     nd=M.A.shape[1]; T=np.tril_indices(nd); p=m.ROOT/"src/l4/scorer.c"; s=p.read_text(); a,r=s.split("/* fit.py: begin */\n"); r=r.split("/* fit.py: end */\n")[1]
@@ -160,10 +191,13 @@ def export(M):
     t+=f"static const float mean[CV_CUES] = {row(np.r_[M.mu,M.amu])};\nstatic const float per_sd[CV_CUES] = {row(np.r_[1/M.sd,1/M.asd])};\n"
     t+=block("axis[CV_KIND_CUES][DIMS]",M.A)+block("centre[CLASSES][DIMS]",M.c)+block("whiten[CLASSES][DIMS * (DIMS + 1) / 2]",[U[T] for U in M.U])
     t+=f"static const float offset[CLASSES] = {row(M.off)};\nstatic const float active[CV_CUES - CV_KIND_CUES] = {row(M.w)};\n#define ACTIVE_BIAS {lit(M.b)}f\n"
-    p.write_text(a+"/* fit.py: begin */\n"+t+"/* fit.py: end */\n"+r)
+    (m.Path(out) if out else p).write_text(a+"/* fit.py: begin */\n"+t+"/* fit.py: end */\n"+r)
 
 if __name__=="__main__":
-    ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument("--export",action="store_true"); a=ap.parse_args()
-    nc,nk=sizes(); D=load_ext(nc); M=Model(nk,*ext_sets(D,nk)); print("vad-train-ext manifest",D["digest"],"|",len(D["y"]),"frames")
-    dev=cu.Dev(); B=Bench(dev); r=report(B,dev_cues(dev,nc),lambda tr:M,"external fit, dev held out"); print("tau5 by fold"," ".join(f"{t:.4f}" for t in r["sys"]["tau5"]))
-    if a.export: export(M)
+    ap=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter); ap.add_argument("--export",action="store_true",help="write src/l4/scorer.c")
+    ap.add_argument("--export-to",metavar="FILE",help="write it here instead"); ap.add_argument("--no-cache",metavar="DIR",help="rebuild everything in this empty directory, without a dev report"); a=ap.parse_args()
+    if a.no_cache: clean_room(a.no_cache)
+    nc,nk=sizes(); D=load_ext(nc); M=Model(nk,*ext_sets(D,nk)); print("vad-train-ext manifest",D["digest"],"|",len(VERIFIED),"WAVs verified |",len(D["y"]),"frames")
+    if a.export or a.export_to: export(M,a.export_to)
+    if not a.no_cache:
+        dev=cu.Dev(); B=Bench(dev); r=report(B,dev_cues(dev,nc),lambda tr:M,"external fit, dev held out"); print("tau5 by fold"," ".join(f"{t:.4f}" for t in r["sys"]["tau5"]))
