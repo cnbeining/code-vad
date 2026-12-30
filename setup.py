@@ -26,21 +26,22 @@ class BuildLib(build_ext):
         os.makedirs(os.path.dirname(out), exist_ok=True)
         msvc = self.compiler.compiler_type == "msvc"
         objs = []
-        for src in ext.sources:  # as the Makefile: speed in l0..l2, size above
-            fast = re.search(r"src[/\\]l[0-2][/\\]", src) is not None
+        for src in ext.sources:  # as the Makefile: speed in l0..l2 and l4, size elsewhere
+            fast = re.search(r"src[/\\]l[0-24][/\\]", src) is not None
             if msvc:
                 objs += self.compiler.compile([src], self.build_temp, include_dirs=["include", "src"],
                                               extra_postargs=["/O2" if fast else "/O1"])
                 continue
             obj = os.path.join(self.build_temp, re.sub(r"[/\\]", "_", src) + ".o")
             os.makedirs(self.build_temp, exist_ok=True)
-            self._cc(["-std=c99", "-O2" if fast else "-Os", "-fPIC", "-Iinclude", "-Isrc",
-                      "-c", src, "-o", obj])
+            self._cc(["-std=c99", "-O2" if fast else "-Os", "-fPIC", "-fno-asynchronous-unwind-tables",
+                      "-Iinclude", "-Isrc", "-c", src, "-o", obj])
             objs.append(obj)
         if msvc:
             self.compiler.link_shared_object(objs, out, export_symbols=EXPORTS)
         else:
-            # Stripped, exporting only code_vad_*: smaller, and no cv_* clashes.
+            # Stripped, exporting only code_vad_*: smaller, and no cv_* clashes; on ELF one
+            # R+X load segment instead of a padded R, RX and R (RELRO kept).
             exports = os.path.join(self.build_temp, "exports")
             with open(exports, "w") as f:
                 if sys.platform == "darwin":
@@ -49,11 +50,15 @@ class BuildLib(build_ext):
                     f.write("{ global: code_vad_*; local: *; };\n")
             trim = (["-Wl,-x", "-Wl,-exported_symbols_list," + exports]
                     if sys.platform == "darwin" else ["-s", "-Wl,--version-script=" + exports])
+            pack = [] if sys.platform == "darwin" else ["-Wl,-z,noseparate-code"]
             link = ["-shared", "-o", out] + objs + ["-lm"]
-            try:
-                self._cc(link + trim)
-            except subprocess.CalledProcessError:  # a linker without these options
-                self._cc(link)
+            for extra in ([trim + pack, trim] if pack else [trim]) + [[]]:
+                try:  # drop options a linker rejects, the layout ones first
+                    self._cc(link + extra)
+                    break
+                except subprocess.CalledProcessError:
+                    if not extra:
+                        raise
 
     def _cc(self, args):
         cmd = shlex.split(os.environ.get("CC", "cc")) + args

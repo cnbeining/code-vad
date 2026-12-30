@@ -348,9 +348,13 @@ Platform notes:
   PyPI rejects; use cibuildwheel (musllinux) there.
 - **Library size**: the library is stripped, and exports only the
   `code_vad_*` functions: a GNU linker version script on Linux,
-  `-exported_symbols_list` on macOS. If the linker rejects these options, the
-  build falls back to a plain link. On Linux x86_64 with gcc the library is
-  26,632 bytes and the wheel about 25 KB.
+  `-exported_symbols_list` on macOS. On Linux it also links with
+  `-z noseparate-code` (one R+X load segment; RELRO kept). If the linker
+  rejects these options, the build drops them, that one first, down to a
+  plain link. On Linux x86_64 with gcc the library is
+  22,464 bytes and the wheel about 22 KB. The library is larger than the
+  Makefile's 18,344 bytes because the wrapper's two batch functions push the
+  code past a page boundary, and the linker pads the file to the next page.
 - **macOS**: the library is built as `_libcode_vad.dylib` with the system
   `cc`. Build on each architecture you ship (or with cibuildwheel).
 - **Windows**: the library is built as `_libcode_vad.dll` with MSVC through

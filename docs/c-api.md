@@ -185,7 +185,7 @@ cc -std=c99 -O2 -Iinclude app.c -Lbuild -lcode_vad -lm
 
 Always link `-lm`.
 
-The stripped shared library is about 26 KiB (26816 bytes measured on Linux
+The stripped shared library is about 18 KiB (18344 bytes measured on Linux
 x86_64 with gcc).
 
 A complete example that streams a WAV file through the detector is
@@ -209,12 +209,14 @@ cc -std=c99 -O2 -Iinclude -Isrc -c src/l*/*.c
 ```
 
 The Makefile compiles `src/l0`..`src/l2` (per-bin work: FFT, front-end,
-features) with `-O2` and `src/l3`..`src/l6` with `-Os`, to keep the library
-small. Compiling everything with one level also works.
+features) and `src/l4` (the int8 scorer tables) with `-O2`, and `src/l3`,
+`src/l5` and `src/l6` with `-Os`, to keep the library small. Compiling
+everything with one level also works.
 
 Internal functions are named with a `cv_` prefix and have external linkage.
 If your project already uses that prefix, check for clashes. (The shared
-library in the Python wheel exports only the `code_vad_*` functions.)
+libraries of the Makefile and of the Python wheel export only the
+`code_vad_*` functions; the static library does not hide them.)
 
 ### Source layout
 

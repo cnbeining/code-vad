@@ -5,7 +5,7 @@ pure C99 DSP. It has no neural network and no runtime dependency other than
 libm. It reads audio in 10 ms frames (160 samples), is causal, and returns
 a speech probability and a 0/1 decision for each frame.
 
-- Stripped `libcode_vad.so` is about 26 KiB (26816 bytes, Linux x86_64, gcc).
+- Stripped `libcode_vad.so` is about 18 KiB (18344 bytes, Linux x86_64, gcc).
 - The detector state is about 10 KiB. Query `code_vad_state_size()` at run
   time for the exact size.
 - `code_vad_push_frame` never allocates. `code_vad_init` builds the detector
