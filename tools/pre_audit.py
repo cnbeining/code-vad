@@ -28,7 +28,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "build/pre_audit"
-LOAD_LIMIT = 1.5
+# 1-min loadavg; scales with the host, since daemons plus one JOBS=2 run pass 1.5 on 8 cores.
+LOAD_LIMIT = round(max(1.5, 0.35 * (os.cpu_count() or 1)), 2)
 PROBE_BASELINES = ("9e58bbe", "fdff9d0")  # LEDGER.md rows 13 and 19
 TESTS_NOTICE = ("NOTICE: tests/ modified — baseline comparator check (Silero v5/v6 + TEN) "
                 "required before audit sign-off.")
@@ -182,7 +183,7 @@ def refit():
 def load_guard(allow_busy):
     load = os.getloadavg()[0]
     if load <= LOAD_LIMIT:
-        return f"loadavg={load:.2f} (limit {LOAD_LIMIT})"
+        return f"loadavg={load:.2f} (limit {LOAD_LIMIT}, {os.cpu_count()} CPUs)"
     if not allow_busy:
         raise Failed(f"REFUSED: busy host loadavg={load:.2f} > {LOAD_LIMIT}; wait for a quiet host, "
                      "or pass ALLOW_BUSY_LOAD=1")

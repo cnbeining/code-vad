@@ -11,7 +11,8 @@ Streaming 16 kHz voice activity detector in pure C99 DSP. ABI: `include/code_vad
 - `make pre-audit`: a builder passes this before handing off to the independent audit.
   It refits `src/l4/scorer.c` in a clean room, runs check, check-eval, size, causality,
   the probes and a pinned `bench_rtf`, and checks git hygiene against `BASE_REF`
-  (default `main`). It refuses a 1-min loadavg above 1.5 unless `ALLOW_BUSY_LOAD=1`;
+  (default `main`). It refuses a 1-min loadavg above
+  `max(1.5, 0.35 * nproc)` (2.8 on 8 cores) unless `ALLOW_BUSY_LOAD=1`;
   `JOBS` (default 2) caps its CPUs. A worktree needs `.venv` symlinked into it.
 
 ## Rules
@@ -54,7 +55,7 @@ Streaming 16 kHz voice activity detector in pure C99 DSP. ABI: `include/code_vad
    `--cwd` pointing at it. No `/tmp` sandbox prompts, no base-commit races.
 4. **CPU budget and clean benchmarks.** Every worker brief sets `JOBS` (2 with 3-4
    workers running, 6 solo). Run `bench_rtf` pinned to one core (`taskset -c 0`), and
-   warn or refuse when the 1-min loadavg is above 1.5.
+   warn or refuse when the 1-min loadavg is above `max(1.5, 0.35 * nproc)` (2.8 on 8 cores).
 5. **Kill superseded tracks at once** on a pivot: no sunk-cost runs.
 6. **Standing delegation.** Decide reversible engineering calls without asking (worktree
    layout, eval speedups, temporary PoC datasets, keeping `holdout` locked across

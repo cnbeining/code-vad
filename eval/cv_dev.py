@@ -148,7 +148,11 @@ def resolve(spec, tmp):
         raise ev.BenchError(f"{spec!r} is neither a file nor a git commit")
     commit = found.stdout.strip()
     out = Path(tempfile.mkdtemp(dir=tmp))
-    tar = subprocess.run([*git, "archive", commit, "Makefile", "include", "src"],
+    # From 703f860 on, linking needs tools/code_vad.vers; git archive rejects a
+    # path the commit does not have, so tools is named only where it exists.
+    tools = subprocess.run([*git, "ls-tree", "-d", "--name-only", commit, "tools"],
+                           capture_output=True, text=True, check=True).stdout.split()
+    tar = subprocess.run([*git, "archive", commit, "Makefile", "include", "src", *tools],
                          capture_output=True, check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(out)], input=tar, check=True)
     subprocess.run(["make", "-s", "-C", str(out), "lib"], capture_output=True, check=True)
