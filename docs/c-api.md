@@ -213,7 +213,8 @@ features) with `-O2` and `src/l3`..`src/l6` with `-Os`, to keep the library
 small. Compiling everything with one level also works.
 
 Internal functions are named with a `cv_` prefix and have external linkage.
-If your project already uses that prefix, check for clashes.
+If your project already uses that prefix, check for clashes. (The shared
+library in the Python wheel exports only the `code_vad_*` functions.)
 
 ### Source layout
 

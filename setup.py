@@ -13,6 +13,7 @@ from setuptools.command.build_ext import build_ext
 EXPORTS = ["code_vad_state_size", "code_vad_init", "code_vad_create",
            "code_vad_destroy", "code_vad_reset", "code_vad_push_frame",
            "code_vad_score_i16", "code_vad_score_f32"]
+MANYLINUX_ARCHS = ("x86_64", "i686", "aarch64", "ppc64le", "s390x", "armv7l")
 LIB_EXT = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
 
 
@@ -39,7 +40,20 @@ class BuildLib(build_ext):
         if msvc:
             self.compiler.link_shared_object(objs, out, export_symbols=EXPORTS)
         else:
-            self._cc(["-shared", "-o", out] + objs + ["-lm"])
+            # Stripped, exporting only code_vad_*: smaller, and no cv_* clashes.
+            exports = os.path.join(self.build_temp, "exports")
+            with open(exports, "w") as f:
+                if sys.platform == "darwin":
+                    f.write("_code_vad_*\n")
+                else:
+                    f.write("{ global: code_vad_*; local: *; };\n")
+            trim = (["-Wl,-x", "-Wl,-exported_symbols_list," + exports]
+                    if sys.platform == "darwin" else ["-s", "-Wl,--version-script=" + exports])
+            link = ["-shared", "-o", out] + objs + ["-lm"]
+            try:
+                self._cc(link + trim)
+            except subprocess.CalledProcessError:  # a linker without these options
+                self._cc(link)
 
     def _cc(self, args):
         cmd = shlex.split(os.environ.get("CC", "cc")) + args
@@ -47,9 +61,25 @@ class BuildLib(build_ext):
         subprocess.check_call(cmd)
 
 
+def manylinux(plat, lib):
+    """linux_<arch> -> manylinux_2_<n>_<arch>, n the newest glibc symbol version
+    lib needs, if it links only libc and libm: what `auditwheel show` reports."""
+    arch = plat[len("linux_"):]
+    if not plat.startswith("linux_") or arch not in MANYLINUX_ARCHS:
+        return plat
+    with open(lib, "rb") as f:
+        data = f.read()
+    glibc = [int(n) for n in re.findall(rb"GLIBC_2\.(\d+)", data)]
+    libs = set(re.findall(rb"lib[\w+-]+\.so\.\d+", data))
+    if not glibc or not libs <= {b"libc.so.6", b"libm.so.6"}:
+        return plat  # musl, or an unexpected dependency: keep the local tag
+    return "manylinux_2_%d_%s" % (max(glibc), arch)
+
+
 class Wheel(bdist_wheel):
     def get_tag(self):  # ctypes, no Python ABI: one wheel per platform
-        return "py3", "none", super().get_tag()[2]
+        lib = self.get_finalized_command("build_ext").get_ext_fullpath("code_vad._libcode_vad")
+        return "py3", "none", manylinux(super().get_tag()[2], lib)
 
 
 sources = sorted(glob.glob("src/l*/*.c")) + ["python/code_vad/_bridge.c"]

@@ -337,10 +337,20 @@ OS and architecture serves every CPython 3.9+ (and, untested, PyPy).
 
 Platform notes:
 
-- **Linux**: a wheel built on your machine carries a `linux_*` tag, which
-  PyPI rejects. To produce manylinux wheels, run `auditwheel repair` on the
-  built wheel, or build with cibuildwheel, which does this inside the
-  manylinux containers.
+- **Linux**: `setup.py` tags the wheel `manylinux_2_<n>_<arch>` itself. The
+  library links only `libc.so.6` and `libm.so.6`, and `<n>` is the newest
+  glibc symbol version it needs. That is the tag `auditwheel show` reports;
+  run that once on a release wheel to confirm it. On glibc 2.27 or newer,
+  `expf` and `logf` bind to their `GLIBC_2.27` versions, so a wheel built
+  there is `manylinux_2_27`. To support older systems, build in an older
+  manylinux container, for example with cibuildwheel. Against musl, or with
+  any other dependency, the wheel keeps the local `linux_<arch>` tag, which
+  PyPI rejects; use cibuildwheel (musllinux) there.
+- **Library size**: the library is stripped, and exports only the
+  `code_vad_*` functions: a GNU linker version script on Linux,
+  `-exported_symbols_list` on macOS. If the linker rejects these options, the
+  build falls back to a plain link. On Linux x86_64 with gcc the library is
+  26,632 bytes and the wheel about 25 KB.
 - **macOS**: the library is built as `_libcode_vad.dylib` with the system
   `cc`. Build on each architecture you ship (or with cibuildwheel).
 - **Windows**: the library is built as `_libcode_vad.dll` with MSVC through
