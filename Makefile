@@ -3,9 +3,9 @@ PYTHON ?= python3
 BUILD := build
 WARN := -std=c99 -Wall -Wextra -Werror
 INC := -Iinclude -Isrc
-# Speed where the work is per bin (l0..l2), size above: see the size limit.
+# Speed where the work is per bin (l0..l2) and in the int8 tables (l4), size elsewhere.
 OPT = -Os
-REL = $(WARN) $(OPT) -fPIC $(INC)
+REL = $(WARN) $(OPT) -fPIC -fno-asynchronous-unwind-tables $(INC)
 SAN := $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
        -fno-omit-frame-pointer $(INC)
 
@@ -21,7 +21,7 @@ LIB_SO := $(BUILD)/libcode_vad.so
 all: lib
 lib: $(LIB_A) $(LIB_SO)
 
-$(BUILD)/rel/l0/%.o $(BUILD)/rel/l1/%.o $(BUILD)/rel/l2/%.o: OPT = -O2
+$(BUILD)/rel/l0/%.o $(BUILD)/rel/l1/%.o $(BUILD)/rel/l2/%.o $(BUILD)/rel/l4/%.o: OPT = -O2
 $(BUILD)/rel/%.o: src/%.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(REL) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -30,8 +30,9 @@ $(LIB_A): $(OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
-$(LIB_SO): $(OBJS)
-	$(CC) -shared -o $@ $^ -lm
+# Only code_vad_* is exported; one R+X load segment instead of a padded R, RX and R.
+$(LIB_SO): $(OBJS) tools/code_vad.vers
+	$(CC) -shared -Wl,--version-script=tools/code_vad.vers -Wl,-z,noseparate-code -o $@ $(OBJS) -lm
 
 check: test-invariants test-regressions
 

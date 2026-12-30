@@ -143,17 +143,30 @@ def group_weights(cls,grp,share,cap=8.):
         g,inv,n=np.unique(grp[q],return_inverse=True,return_counts=True); v=np.minimum(1/len(g)/n,cap/len(q))[inv]; w[q]=s*v/v.sum()
     return w
 
+def int8_rows(a):
+    """per-row symmetric int8: (int8 rows, float32 scales, what the C side multiplies out)"""
+    a=np.asarray(a,np.float64); sc=np.maximum(np.abs(a).max(-1),1e-30).astype(np.float32)/np.float32(127)
+    q=np.clip(np.round(a/sc[...,None]),-127,127).astype(np.int8); return q,sc,(q.astype(np.float32)*sc[...,None]).astype(np.float64)
+
 class Model:
-    """standardise, clip, project on nd discriminants, one full Gaussian per class; plus the active discriminant"""
-    def __init__(s,nk,kx,kc,kw,ax,ay,aw,nd=8,shrink=.05,alpha=.5,talk=6):
+    """standardise, clip, project on nd discriminants, one full Gaussian per class; plus the active discriminant.
+    The projection, centres and whiteners are int8 rows with a float scale each, as src/l4/scorer.c stores them;
+    each later stage is fitted on the quantized earlier one"""
+    def __init__(s,nk,kx,kc,kw,ax,ay,aw,nd=8,shrink=.05,alpha=.5,talk=6,int8=True):
         s.nk=nk; f=lambda x,w:(w@x/w.sum(),np.sqrt(w@(x-w@x/w.sum())**2/w.sum())+1e-6)
         s.mu,s.sd=f(kx,kw); z=np.clip((kx-s.mu)/s.sd,-CLIP,CLIP); n=z.shape[1]; ids=np.unique(kc); W=np.zeros((n,n)); M=[];P=[]
         for k in ids: q=kc==k; w=kw[q]/kw[q].sum(); mm=w@z[q]; d=z[q]-mm; W+=kw[q].sum()*((d*w[:,None]).T@d); M.append(mm);P.append(kw[q].sum())
         P=np.array(P)/sum(P); W/=kw.sum(); W=(1-shrink)*W+shrink*np.eye(n)*np.trace(W)/n; M=np.array(M); m0=P@M; Bt=((M-m0)*P[:,None]).T@(M-m0)
-        L=np.linalg.inv(np.linalg.cholesky(W)); e,U=np.linalg.eigh(L@Bt@L.T); s.A=L.T@U[:,::-1][:,:nd]; y=z@s.A; s.c=[];s.U=[];s.off=[]; s.talk=int((ids<talk).sum())
+        L=np.linalg.inv(np.linalg.cholesky(W)); e,U=np.linalg.eigh(L@Bt@L.T); s.A=L.T@U[:,::-1][:,:nd]
+        if int8: s.Aq,s.As,s.A=int8_rows(s.A)
+        y=z@s.A; s.c=[];s.U=[];s.off=[]; s.talk=int((ids<talk).sum())
         for k,p in zip(ids,P):
             q=kc==k; w=kw[q]/kw[q].sum(); mm=w@y[q]; d=y[q]-mm; S=(1-alpha)*np.eye(y.shape[1])+alpha*((d*w[:,None]).T@d); I=np.linalg.inv(np.linalg.cholesky(S)); s.c.append(mm); s.U.append(I); s.off.append(np.log(p)+np.log(np.diag(I)).sum())
         s.c,s.U,s.off=map(np.array,(s.c,s.U,s.off))
+        if int8:
+            T=np.tril_indices(nd); s.cq,s.cs,s.c=int8_rows(s.c); s.Uq,s.Us,low=int8_rows([U[T] for U in s.U]); s.U=np.zeros_like(s.U)
+            for U,v in zip(s.U,low): U[T]=v
+            s.off=np.log(np.array(P))+np.log(np.abs(np.diagonal(s.U,0,1,2))).sum(1)
         s.amu,s.asd=f(ax,aw); z=np.clip((ax-s.amu)/s.asd,-CLIP,CLIP); a1,a0=[aw[q]@z[q]/aw[q].sum() for q in (ay,~ay)]; n=z.shape[1]
         S=sum(((z[q]-mm)*aw[q][:,None]).T@(z[q]-mm) for q,mm in ((ay,a1),(~ay,a0)))/aw.sum(); S=.98*S+.02*np.eye(n)*np.trace(S)/n
         s.w=np.linalg.solve(S,a1-a0); s.b=float(-.5*(a1+a0)@s.w+np.log(aw[ay].sum()/aw[~ay].sum()))
@@ -210,11 +223,13 @@ def report(B,F,fit,name):
 def export(M,out=None):
     lit=lambda v:f"{v:.6g}" if any(ch in f"{v:.6g}" for ch in ".e") else f"{v:.6g}.0"
     row=lambda a:"{"+", ".join(lit(float(v))+"f" for v in a)+"}"
-    nd=M.A.shape[1]; T=np.tril_indices(nd); p=m.ROOT/"src/l4/scorer.c"; s=p.read_text(); a,r=s.split("/* fit.py: begin */\n"); r=r.split("/* fit.py: end */\n")[1]
-    block=lambda n,rows:f"static const float {n} = {{\n"+"".join("    "+row(x)+",\n" for x in rows)+"};\n"
+    nd=M.A.shape[1]; p=m.ROOT/"src/l4/scorer.c"; s=p.read_text(); a,r=s.split("/* fit.py: begin */\n"); r=r.split("/* fit.py: end */\n")[1]
     t=f"#define DIMS {nd}\n#define CLASSES {len(M.c)}\n#define TALKING {M.talk}\n"
     t+=f"static const float mean[CV_CUES] = {row(np.r_[M.mu,M.amu])};\nstatic const float per_sd[CV_CUES] = {row(np.r_[1/M.sd,1/M.asd])};\n"
-    t+=block("axis[CV_KIND_CUES][DIMS]",M.A)+block("centre[CLASSES][DIMS]",M.c)+block("whiten[CLASSES][DIMS * (DIMS + 1) / 2]",[U[T] for U in M.U])
+    iblock=lambda n,rows:f"static const signed char {n} = {{\n"+"".join("    {"+", ".join(str(int(v)) for v in x)+"},\n" for x in rows)+"};\n"
+    t+=f"static const float axis_scale[CV_KIND_CUES] = {row(M.As)};\n"+iblock("axis[CV_KIND_CUES][DIMS]",M.Aq)
+    t+=f"static const float centre_scale[CLASSES] = {row(M.cs)};\n"+iblock("centre[CLASSES][DIMS]",M.cq)
+    t+=f"static const float whiten_scale[CLASSES] = {row(M.Us)};\n"+iblock("whiten[CLASSES][DIMS * (DIMS + 1) / 2]",M.Uq)
     t+=f"static const float offset[CLASSES] = {row(M.off)};\nstatic const float active[CV_CUES - CV_KIND_CUES] = {row(M.w)};\n#define ACTIVE_BIAS {lit(M.b)}f\n"
     (m.Path(out) if out else p).write_text(a+"/* fit.py: begin */\n"+t+"/* fit.py: end */\n"+r)
 

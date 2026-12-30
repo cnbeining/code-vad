@@ -1,0 +1,4 @@
+{
+    global: code_vad_*;
+    local: *;
+};
