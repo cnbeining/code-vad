@@ -21,11 +21,12 @@ Streaming 16 kHz voice activity detector in pure C99 DSP. ABI: `include/code_vad
   (`src/l0`..`src/l6`). A file includes only its own header and lower layers, so
   never a sibling in the same layer: zero L2-to-L2 coupling. Only `l6` includes
   `code_vad.h`. `make check-dsm` enforces this.
-  - l0 types/FFT/math, l1 front-end, l2 independent features (pitch, spectral),
-    l3 adaptive state (`noise_floor`, `context`), l4 pure frame scorer,
-    l5 temporal state machine, l6 C ABI.
-  - The two l3 files do not include each other; each consumes only l0-l2, and
-    l6 passes the likelihood ratio from one to the other.
+  - l0 types/FFT/math, l1 front-end, l2 independent features (pitch, shape,
+    spectral), l3 adaptive state (`noise_floor`, `activity`, `context`,
+    `texture`), l4 pure frame scorer, l5 temporal state machine, l6 C ABI.
+  - The l3 files do not include each other; each consumes only l0-l2, and l6
+    passes `noise_floor`'s likelihood ratio to the other three (`activity` also
+    gets its SNR and level).
 - **Anti-tamper firewall.** `/home/beining/data/vad-bench` is external and
   read-only once frozen. Verify its SHA-256 before every eval. The `holdout`
   split is locked: never tune or iterate on it.
