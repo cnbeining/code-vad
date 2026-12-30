@@ -1,8 +1,8 @@
 """Fat-trim on external cross-validation only: leave one cue out, then remove in that order while nothing is lost. dev is not read.
     .venv/bin/python eval/m2/loo.py [jobs]"""
 from extval import *; import multiprocessing as mp
-KIND=["evidence","glide","misfit","misfit_in","fit","speed_ctx","fast_c1","fast_c2","fast_c3","fast_c4","fast_c7","mean_voicing","mean_flux","dev_c2","dev_c3","dev_c4","dev_c6","dev_c7","dev_centroid","dev_flux","depth","depth_spread","duty","snr","snr_high","speed","voicing"]
-ACT=["snr_low","snr_middle","evidence","top60","mean120","drop","voicing","rise"]
+KIND=["evidence","glide","misfit","misfit_in","fit","speed_ctx","fast_c1","fast_c2","fast_c3","fast_c4","mean_voicing","mean_flux","dev_c2","dev_c4","dev_c6","dev_c7","dev_centroid","dev_flux","depth","depth_spread","duty","snr","snr_high","speed","voicing"]
+ACT=["snr_low","snr_middle","evidence","top60","mean120","drop","rise"]
 def cost(r): return r["eq5"]+.02*r["fa1"]+.5*(1-r["auc"])
 def task(drop):
     kd={d for d in drop if d<G[1]}; ad={d-G[1] for d in drop if d>=G[1]}; r=G[0].run(lambda D:SubModel(D,G[1],G[2],kd=kd,ad=ad)); return drop,cost(r),r

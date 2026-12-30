@@ -25,7 +25,6 @@ enum { /* cv_activity.active */
     CV_AC_TOP60,    /* its best of 60 ms */
     CV_AC_MEAN120,  /* its mean over 120 ms */
     CV_AC_DROP,     /* dB under the recent peak */
-    CV_AC_VOICING,
     CV_AC_RISE,     /* dB over the lowest of 200 ms */
     CV_AC_CUES
 };
@@ -38,6 +37,6 @@ typedef struct {
 void cv_activity_reset(cv_activity_state *s);
 void cv_activity_update(cv_activity_state *s, float llr,
                         const float snr[CV_BANDS], float level_db,
-                        float voicing, cv_activity *out);
+                        cv_activity *out);
 
 #endif

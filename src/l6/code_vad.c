@@ -99,9 +99,9 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
                     float cue[CV_CUES])
 {
     /* The coefficients, and signals, that earned their place: eval/m2/loo.py. */
-    static const unsigned char fast_used[CV_FAST_USED] = {0, 1, 2, 3, 6};
+    static const unsigned char fast_used[CV_FAST_USED] = {0, 1, 2, 3};
     static const unsigned char dev_used[CV_DEV_USED] = {
-        1, 2, 3, 5, 6, CV_CEP, CV_CEP + 2};
+        1, 3, 5, 6, CV_CEP, CV_CEP + 2};
     const cv_texture *tx = &vad->texture;
     cv_spectrum spectrum;
     cv_pitch pitch;
@@ -116,8 +116,7 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cv_shape_run(&vad->shape, spectrum.power, spectrum.band, &shape);
     cv_spectral_run(&vad->spectral, spectrum.power, &spectral);
     cv_noise_floor_update(&vad->noise, spectrum.band, &pitch, &rise);
-    cv_activity_update(&vad->activity, rise.llr, rise.snr, rise.level_db,
-                       pitch.voicing, &act);
+    cv_activity_update(&vad->activity, rise.llr, rise.snr, rise.level_db, &act);
     cv_context_update(&vad->context, rise.llr, &pitch);
     cv_texture_update(&vad->texture, rise.llr, &pitch, &shape, &spectral);
 

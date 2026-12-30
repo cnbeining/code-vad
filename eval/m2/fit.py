@@ -14,7 +14,7 @@ DUMP=m.ROOT/"build/dump_cues"; FLAT=m.ROOT/"build/flat"; CLIP=4.0
 PIN="bd07a218f8417159957650b2c2d22d398b28c5306e99e2d84fe45f5fee76fdf0"  # manifest_train.jsonl that passed verify_disjoint.py
 KINDS=["speech_clean","speech_noisy","speech_reverb","whisper","flat","dialogue","singing","music","laughter_nonspeech","noise_steady","impulse","noise_step","hum"]
 # share of the kind model's weight; talking classes add up to one half
-SHARE={"speech_clean":.18,"speech_noisy":.2,"speech_reverb":.24,"whisper":.005,"flat":.06,"dialogue":.1,"singing":.12,"music":.1,"laughter_nonspeech":.1,"noise_steady":.14,"impulse":.05,"noise_step":.07,"hum":.04}
+SHARE={"speech_clean":.18,"speech_noisy":.2,"speech_reverb":.24,"whisper":.005,"flat":.07,"dialogue":.1,"singing":.12,"music":.1,"laughter_nonspeech":.1,"noise_steady":.14,"impulse":.05,"noise_step":.07,"hum":.04}
 
 def cue_key():
     """changes when a cue does, not when the fitted table or the temporal stage does"""
@@ -93,7 +93,7 @@ def group_weights(cls,grp,share,cap=8.):
 
 class Model:
     """standardise, clip, project on nd discriminants, one full Gaussian per class; plus the active discriminant"""
-    def __init__(s,nk,kx,kc,kw,ax,ay,aw,nd=8,shrink=.05,alpha=.3,talk=6):
+    def __init__(s,nk,kx,kc,kw,ax,ay,aw,nd=8,shrink=.05,alpha=.5,talk=6):
         s.nk=nk; f=lambda x,w:(w@x/w.sum(),np.sqrt(w@(x-w@x/w.sum())**2/w.sum())+1e-6)
         s.mu,s.sd=f(kx,kw); z=np.clip((kx-s.mu)/s.sd,-CLIP,CLIP); n=z.shape[1]; ids=np.unique(kc); W=np.zeros((n,n)); M=[];P=[]
         for k in ids: q=kc==k; w=kw[q]/kw[q].sum(); mm=w@z[q]; d=z[q]-mm; W+=kw[q].sum()*((d*w[:,None]).T@d); M.append(mm);P.append(kw[q].sum())

@@ -14,8 +14,8 @@
 #include "l3/context.h"
 #include "l3/texture.h"
 
-#define CV_FAST_USED 5
-#define CV_DEV_USED 7
+#define CV_FAST_USED 4
+#define CV_DEV_USED 6
 
 enum {
     /* kind */

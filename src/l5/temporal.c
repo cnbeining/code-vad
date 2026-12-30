@@ -18,7 +18,7 @@
 #define STOP 0.006f
 /* Log-odds of talking before anything was heard: lower than after a quiet spell,
  * so that a stream which opens on a hum or a crowd is heard out first. */
-#define COLD -1.95f
+#define COLD -2.0f
 #define ATTACK 0.7f
 #define RELEASE 0.95f
 /* Decision hysteresis. */

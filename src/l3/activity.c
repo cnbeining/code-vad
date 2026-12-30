@@ -40,7 +40,7 @@ static float larger(float a, float b)
 
 void cv_activity_update(cv_activity_state *s, float llr,
                         const float snr[CV_BANDS], float level_db,
-                        float voicing, cv_activity *out)
+                        cv_activity *out)
 {
     float *a = out->active, d, q, rate, relax, lowest = level_db;
     int i;
@@ -67,7 +67,6 @@ void cv_activity_update(cv_activity_state *s, float llr,
             a[CV_AC_TOP60] = larger(a[CV_AC_TOP60], v);
     }
     a[CV_AC_DROP] = larger(level_db - s->peak, -DROP_MAX);
-    a[CV_AC_VOICING] = voicing;
     for (i = 0; i < CV_AC_PAST; i++)
         lowest = s->level[i] < lowest ? s->level[i] : lowest;
     a[CV_AC_RISE] = level_db - lowest;
