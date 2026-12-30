@@ -20,13 +20,18 @@ def wtau(s,w,q): o=np.argsort(s); c=np.cumsum(w[o]); return s[o][np.searchsorted
 def wauc(s,y,w):
     o=np.argsort(s,kind="stable"); s,y,w=s[o],y[o],w[o]; n=np.cumsum(w*~y); return float((w*y*(n-.5*w*~y)).sum()/(w*y).sum()/(w*~y).sum())
 class ExtVal:
-    def __init__(s,nc,nk,share=.5):
-        s.D=load_ext(nc); s.V=full(nc); s.nk=nk; s.fv=np.array([fold_of(g) for g in s.V["group"]]); s.fd=np.array([fold_of(g) for g in s.D["group"]])
+    def __init__(s,nc,nk,share=.5,data=None):
+        s.D, s.V = (load_ext(nc), full(nc)) if data is None else data
+        s.nk = nk
+        s.fv = np.array([fold_of(g) for g in s.V["group"]])
+        s.fd = np.array([fold_of(g) for g in s.D["group"]])
         s.idx=[i for i in range(len(s.V["x"])) if int(hashlib.md5(b'v%d'%i).hexdigest(),16)%100<100*share]   # half the clips are enough to compare
-        n={}; 
-        for i in s.idx:
+        s.w=s.weights(s.idx)
+    def weights(s,idx):
+        n={}
+        for i in idx:
             for v,q in ((1,s.V["y"][i]),(0,~s.V["y"][i])): n[s.V["label"][i],v]=n.get((s.V["label"][i],v),0)+q.sum()
-        s.w=[np.where(s.V["y"][i],MIX[s.V["label"][i]][0]/max(n[s.V["label"][i],1],1),MIX[s.V["label"][i]][1]/max(n[s.V["label"][i],0],1)) for i in s.idx]
+        return [np.where(s.V["y"][i],MIX[s.V["label"][i]][0]/max(n[s.V["label"][i],1],1),MIX[s.V["label"][i]][1]/max(n[s.V["label"][i],0],1)) for i in idx]
     def sub(s,keep):  # training frames of the kept groups
         D=s.D; ok=keep[D["clip"]]; return {**D,"X":D["X"][ok],"y":D["y"][ok],"c":D["c"][ok],"clip":D["clip"][ok]}
     def run(s,make,prob=temporal):
@@ -40,6 +45,9 @@ class ExtVal:
             tr=[j for j in range(len(s.idx)) if s.fv[s.idx[j]]!=k]; S=np.concatenate([p[j][y[j]] for j in tr]); W=np.concatenate([s.w[j][y[j]] for j in tr]); t=(wtau(S,W,.05),wtau(S,W,.01))
             for j in range(len(s.idx)):
                 if s.fv[s.idx[j]]==k: P[j]=p[j]; T[j]=t
+        return s.metrics(P,T)
+    def metrics(s,P,T):
+        y=[s.V["y"][i] for i in s.idx]
         S=np.concatenate(P); Y=np.concatenate(y); W=np.concatenate(s.w); h5=np.concatenate([p>=t[0] for p,t in zip(P,T)]); h1=np.concatenate([p>=t[1] for p,t in zip(P,T)]); L=np.repeat([s.V["label"][i] for i in s.idx],[len(q) for q in y])
         r=dict(auc=wauc(S,Y,W),fa5=(W*h5*~Y).sum()/(W*~Y).sum(),miss5=(W*~h5*Y).sum()/(W*Y).sum(),fa1=(W*h1*~Y).sum()/(W*~Y).sum(),miss1=(W*~h1*Y).sum()/(W*Y).sum()); e5=wtau(S[Y],W[Y],.05); r["eq5"]=(W*(S>=e5)*~Y).sum()/(W*~Y).sum()
         r["by"]={c:(h5[(L==c)&~Y].mean() if ((L==c)&~Y).any() else 0) for c in MIX}; r["bys"]={c:1-h5[(L==c)&Y].mean() for c in ("speech_clean","speech_noisy","dialogue","whisper")}

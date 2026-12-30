@@ -61,7 +61,7 @@ def mask(segs,n): return ev.overlap_us([(int(a*1000),int(b*1000)) for a,b in seg
 def fold_of(g,k=3):
     """external cross-validation fold of a group; synthetic groups end in the id of the speaker they come from"""
     return int(hashlib.md5(g.split("/")[-1].encode()).hexdigest(),16)%k
-def dialogues(recs,n=120):
+def dialogues(recs,n=120,read=wav):
     """[(int16 clip, talking frames, group)]: two or three external talkers in turn, 0 to 18 dB apart, short gaps, over a noise
     floor. vad-train-ext has single talkers only, and a quieter second voice is what a drop in level gets wrong."""
     pool={k:[r for r in recs if r["class_label"] in("speech_clean","speech_reverb") and r["snr_db"] is None and fold_of(r["group_id"])==k] for k in range(3)}; out=[]
@@ -69,34 +69,27 @@ def dialogues(recs,n=120):
         g=np.random.default_rng(60000+i); who=[pool[i%3][j] for j in g.choice(len(pool[i%3]),g.integers(2,4),replace=False)]; parts=[]; talk=[]
         x=np.zeros(int(g.uniform(.2,1.5)*16000)); y=np.zeros(len(x),bool); cut=[]
         for r in who:
-            w=wav(r).astype(np.float64); S=[q for q in r["speech_segments_ms"] if q[1]-q[0]>400]; w/=np.sqrt(np.mean(np.concatenate([w[a*16:b*16] for a,b in S])**2)); cut.append([w[a*16:b*16] for a,b in S]); talk.append(10**(-g.uniform(0,18)/20))
+            w=read(r).astype(np.float64); S=[q for q in r["speech_segments_ms"] if q[1]-q[0]>400]; w/=np.sqrt(np.mean(np.concatenate([w[a*16:b*16] for a,b in S])**2)); cut.append([w[a*16:b*16] for a,b in S]); talk.append(10**(-g.uniform(0,18)/20))
         for turn in range(int(g.integers(5,9))):
             j=turn%len(who); u=cut[j][g.integers(len(cut[j]))][:int(g.uniform(.6,3.5)*16000)]*talk[j]; gap=int(max(0,g.uniform(-.1,.6))*16000); x=np.r_[x,u,np.zeros(gap)]; y=np.r_[y,np.ones(len(u),bool),np.full(gap,gap<3200)]   # gaps under 200 ms are speech, as in the labels
         x=x+np.convolve(g.standard_normal(len(x)),[1,g.uniform(0,.95)],"same")*10**(-g.uniform(15,50)/20); x*=32768*10**(-g.uniform(18,32)/20)/np.sqrt(np.mean(x*x)); m_=len(x)//160
         out.append((np.clip(np.round(x),-32767,32767).astype(np.int16),y[:m_*160].reshape(-1,160).mean(1)>=.5,"dialogue/"+who[0]["group_id"]))
     return out
 
-def load_ext(nc,step=3,jobs=3):
-    recs=manifest()   # verified first: a cache is only opened for a dataset known to be the pinned one
-    # the key covers this loader and the flat clips: a stale cache once hid a class that had gone missing here
-    own=hashlib.sha256(inspect.getsource(load_ext).encode()+inspect.getsource(dialogues).encode()+b"".join(q.read_bytes() for q in sorted(FLAT.glob("*")))).hexdigest()
-    p=m.ROOT/f"build/ext_{PIN[:8]}_{cue_key()[:8]}_{own[:8]}.pkl"
-    if CACHE and p.exists():
-        d=pickle.load(open(p,"rb"))
-        if d["digest"]!=PIN: raise SystemExit(f"{p} was made from another manifest")
-        return d
+def training_labels(recs):
     for r in recs:  # a room is a condition of its own
         if r["class_label"].startswith("speech_") and r["subcategory"].endswith("reverberant"): r["class_label"]="speech_reverb"
-    def one(r):
-        x=wav(r); o=dump(x,nc)[:,:nc]; n=len(o); return o[::step].copy(),mask(r["speech_segments_ms"],n)[::step],mask(r["class_segments_ms"],n)[::step]
-    def cold(a):
-        """the same clip as a stream that starts 50..400 ms before one of its sounds, 1 s of it"""
-        i,r=a; x=wav(r); rng=np.random.default_rng(70000+i); segs=[q for q in r["class_segments_ms"] if q[1]-q[0]>=200]
-        if not segs: return None
-        q=segs[rng.integers(len(segs))]; lead=int(rng.uniform(50,400)); st=max(q[0]-lead,0); w=x[st*16:st*16+20800]
-        if i%2: w=np.r_[np.zeros(16*lead,np.int16),x[q[0]*16:q[0]*16+16000]]; st=q[0]-lead   # out of digital silence
-        o=dump(w,nc)[:,:nc]; n=len(o); sh=lambda S:mask([[max(u-st,0),v-st] for u,v in S if v>st],n); return o.copy(),sh(r["speech_segments_ms"])&(np.arange(n)*10>=(q[0]-st if i%2 else 0)),sh(r["class_segments_ms"])
-    with ThreadPoolExecutor(jobs) as ex: out=list(ex.map(one,recs)); extra=list(ex.map(cold,enumerate(recs)))
+
+def cold_start(i,r,x,nc):
+    """the same clip as a stream that starts 50..400 ms before one of its sounds, 1 s of it"""
+    rng=np.random.default_rng(70000+i); segs=[q for q in r["class_segments_ms"] if q[1]-q[0]>=200]
+    if not segs: return None
+    q=segs[rng.integers(len(segs))]; lead=int(rng.uniform(50,400)); st=max(q[0]-lead,0); w=x[st*16:st*16+20800]
+    if i%2: w=np.r_[np.zeros(16*lead,np.int16),x[q[0]*16:q[0]*16+16000]]; st=q[0]-lead   # out of digital silence
+    o=dump(w,nc)[:,:nc]; n=len(o); sh=lambda S:mask([[max(u-st,0),v-st] for u,v in S if v>st],n); return o.copy(),sh(r["speech_segments_ms"])&(np.arange(n)*10>=(q[0]-st if i%2 else 0)),sh(r["class_segments_ms"])
+
+def training_data(recs,out,extra,nc,step,dialogue_frames=None):
+    """Append training-only augmentations in the original order. Inputs are consumed."""
     for r,e in list(zip(recs,extra)):
         if e is not None: out.append(e); recs.append({"class_label":r["class_label"],"group_id":r["group_id"],"cold":1})
     for k in range(60):  # steady harmonic hum: mains, motors, fans. No parameter of a probe is copied
@@ -106,10 +99,38 @@ def load_ext(nc,step=3,jobs=3):
     flat=json.loads((FLAT/"index.json").read_text()); assert len(flat)==60, "run eval/m2/flat.py"
     for r in flat:  # flat-pitch copies of clean clips
         o=dump(np.load(FLAT/f"{r['k']:03d}.npy"),nc)[:,:nc]; y=mask(r["segs"],len(o))[::step]; out.append((o[::step].copy(),y,y)); recs.append({"class_label":"flat","group_id":"flat/"+r["group"]})
-    for x,y,g in dialogues([r for r in recs if "wav_path" in r]):
-        o=dump(x,nc)[:,:nc]; out.append((o[::step].copy(),y[::step],y[::step])); recs.append({"class_label":"dialogue","group_id":g})
+    if dialogue_frames is None:
+        dialogue_frames=((dump(x,nc)[:,:nc],y,g) for x,y,g in dialogues([r for r in recs if "wav_path" in r]))
+    for o,y,g in dialogue_frames:
+        out.append((o[::step].copy(),y[::step],y[::step]))
+        recs.append({"class_label":"dialogue","group_id":g})
     d={"X":np.concatenate([o[0] for o in out]),"y":np.concatenate([o[1] for o in out]),"c":np.concatenate([o[2] for o in out]),"clip":np.repeat(np.arange(len(out)),[len(o[1]) for o in out]),
        "label":np.array([r["class_label"] for r in recs]),"group":np.array([r["group_id"] for r in recs]),"cold":np.array(["cold" in r for r in recs]),"digest":PIN,"step":step}
+    return d
+
+def load_ext(nc,step=3,jobs=3):
+    recs=manifest()   # verified first: a cache is only opened for a dataset known to be the pinned one
+    # the key covers this loader and the flat clips: a stale cache once hid a class that had gone missing here
+    recipe = (load_ext, training_data, cold_start, training_labels, dialogues)
+    key = hashlib.sha256(str(step).encode())
+    for fn in recipe:
+        key.update(inspect.getsource(fn).encode())
+    for path in sorted(FLAT.glob("*")):
+        key.update(path.read_bytes())
+    own = key.hexdigest()
+    p=m.ROOT/f"build/ext_{PIN[:8]}_{cue_key()[:8]}_{own[:8]}.pkl"
+    if CACHE and p.exists():
+        d=pickle.load(open(p,"rb"))
+        if d["digest"]!=PIN: raise SystemExit(f"{p} was made from another manifest")
+        return d
+    training_labels(recs)
+    def one(r):
+        x=wav(r); o=dump(x,nc)[:,:nc]; n=len(o); return o[::step].copy(),mask(r["speech_segments_ms"],n)[::step],mask(r["class_segments_ms"],n)[::step]
+    def cold(a):
+        i,r=a
+        return cold_start(i,r,wav(r),nc)
+    with ThreadPoolExecutor(jobs) as ex: out=list(ex.map(one,recs)); extra=list(ex.map(cold,enumerate(recs)))
+    d=training_data(recs,out,extra,nc,step)
     if CACHE: pickle.dump(d,open(p,"wb"),protocol=4)
     return d
 
@@ -136,8 +157,12 @@ class Model:
         s.amu,s.asd=f(ax,aw); z=np.clip((ax-s.amu)/s.asd,-CLIP,CLIP); a1,a0=[aw[q]@z[q]/aw[q].sum() for q in (ay,~ay)]; n=z.shape[1]
         S=sum(((z[q]-mm)*aw[q][:,None]).T@(z[q]-mm) for q,mm in ((ay,a1),(~ay,a0)))/aw.sum(); S=.98*S+.02*np.eye(n)*np.trace(S)/n
         s.w=np.linalg.solve(S,a1-a0); s.b=float(-.5*(a1+a0)@s.w+np.log(aw[ay].sum()/aw[~ay].sum()))
+    def logits(s,x):
+        y=np.clip((x[:,:s.nk]-s.mu)/s.sd,-CLIP,CLIP)@s.A
+        return np.array([o-.5*(((y-c)@U.T)**2).sum(1) for c,U,o in zip(s.c,s.U,s.off)])
     def kind(s,x):
-        y=np.clip((x[:,:s.nk]-s.mu)/s.sd,-CLIP,CLIP)@s.A; g=np.array([o-.5*(((y-c)@U.T)**2).sum(1) for c,U,o in zip(s.c,s.U,s.off)]); l=lambda a:np.logaddexp.reduce(a,0); return l(g[:s.talk])-l(g[s.talk:])
+        g = s.logits(x)
+        return np.logaddexp.reduce(g[:s.talk], 0) - np.logaddexp.reduce(g[s.talk:], 0)
     def active(s,x): return np.clip((x[:,s.nk:]-s.amu)/s.asd,-CLIP,CLIP)@s.w+s.b
 
 L5=cu.constants("src/l5/temporal.c")
