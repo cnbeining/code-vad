@@ -16,7 +16,7 @@ LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so
 
 .PHONY: all lib check check-dsm check-dsm-negative test-invariants \
-        test-regressions size bench-rtf dump-cues check-eval clean
+        test-regressions size bench-rtf dump-cues check-eval pre-audit clean
 
 all: lib
 lib: $(LIB_A) $(LIB_SO)
@@ -126,6 +126,14 @@ $(BUILD)/libbatch_score.so: tools/batch_score.c include/code_vad.h
 # Eval harness regression tests. Needs .venv; uses a throwaway synthetic fixture.
 check-eval: size $(BUILD)/bench_rtf
 	.venv/bin/python tests/test_eval.py
+
+# The gate before an audit; tools/pre_audit.py says what it checks.
+BASE_REF ?= main
+ALLOW_BUSY_LOAD ?= 0
+JOBS ?= 2
+pre-audit:
+	ORT_DISABLE_TELEMETRY=1 .venv/bin/python tools/pre_audit.py --base-ref '$(BASE_REF)' \
+	  --allow-busy-load '$(ALLOW_BUSY_LOAD)' --jobs '$(JOBS)'
 
 clean:
 	rm -rf $(BUILD)
