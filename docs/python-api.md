@@ -81,10 +81,10 @@ stream's audio in order and call `reset()` before starting a new stream.
 `threshold` selects how the per-frame decision is made:
 
 - `None` (default): the detector's built-in decision. It applies hysteresis to
-  the smoothed probability: on at `prob >= 0.0675`, off below `0.061`. These
-  low values are deliberate; they are the operating point the detector was
-  tuned for. In clear speech the probability is typically 0.6 to 0.98, in
-  silence near 0.01.
+  the smoothed probability: on at `prob >= 0.0570383`, off below
+  `0.0515457`. These low values are deliberate; they are the operating point
+  the detector was tuned for. In clear speech the probability is typically 0.6
+  to 0.98, in silence near 0.01.
 - a float: the decision is `prob >= threshold` for each frame, with no
   hysteresis.
 
@@ -304,7 +304,7 @@ it = code_vad.VADIterator()
 - No model argument: drop `model` from `get_speech_timestamps` and
   `VADIterator`.
 - The probability scale differs. silero-vad's default threshold of 0.5 does
-  not carry over: the built-in decision here switches on at 0.0675. Leave
+  not carry over: the built-in decision here switches on at 0.0570383. Leave
   `threshold=None` unless you have measured a better value on your own data.
 - silero-vad's `read_audio` returns a float torch tensor and resamples;
   `code_vad.read_audio` returns PCM16 bytes and accepts only 16 kHz mono

@@ -113,10 +113,10 @@ A complete streaming example that reads a WAV file is in
 ## Probability and decision
 
 The probability is smoothed over time. The built-in decision applies
-hysteresis to it: it turns on when the probability reaches 0.0675 and off when
-it falls below 0.061. These low values are deliberate; they are the operating
-point the detector was tuned for. In clear speech the probability is typically
-0.6 to 0.98, in silence near 0.01.
+hysteresis to it: it turns on when the probability reaches 0.0570383 and off
+when it falls below 0.0515457. These low values are deliberate; they are the
+operating point the detector was tuned for. In clear speech the probability is
+typically 0.6 to 0.98, in silence near 0.01.
 
 Use the built-in decision unless you have a reason not to. In Python,
 `threshold=None` (the default everywhere) selects it; passing a float replaces

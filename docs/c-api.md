@@ -131,8 +131,8 @@ state from one recording into another is usually not what you want.
 The probability is smoothed over time. The decision written to `*is_speech`
 applies hysteresis to it:
 
-- it turns on when the probability reaches 0.0675;
-- it turns off when the probability falls below 0.061.
+- it turns on when the probability reaches 0.0570383;
+- it turns off when the probability falls below 0.0515457.
 
 These low values are deliberate: they are the operating point the detector was
 tuned for. Do not compare the probability to 0.5 expecting the same result. In
