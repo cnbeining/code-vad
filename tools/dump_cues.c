@@ -19,7 +19,7 @@ int main(int argc, char **argv)
         return 1;
     while (fread(frame, sizeof(*frame), CV_FRAME, stdin) == CV_FRAME) {
         analyse(seen, frame, row);
-        row[CV_CUES] = cv_kind(row);
+        row[CV_CUES] = kind_of(seen, frame, row);
         row[CV_CUES + 1] = cv_active(row);
         row[CV_CUES + 2] = code_vad_push_frame(shipped, frame, NULL);
         if (fwrite(row, sizeof(row), 1, stdout) != 1)

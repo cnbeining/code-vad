@@ -10,15 +10,23 @@
 #include "l2/pitch.h"
 #include "l2/shape.h"
 #include "l2/spectral.h"
+#include "l2/stm.h"
 #include "l3/activity.h"
 #include "l3/context.h"
+#include "l3/logit_ctx.h"
 #include "l3/noise_floor.h"
 #include "l3/texture.h"
+#include "l3/views.h"
+#include "l4/head.h"
 #include "l4/scorer.h"
 #include "l5/temporal.h"
 
 /* Fails to compile if the public and internal frame sizes drift apart. */
 typedef char cv_frame_size_check[CODE_VAD_FRAME_SAMPLES == CV_FRAME ? 1 : -1];
+/* ...and if the model's combiner does not read exactly the logit context. */
+typedef char cv_context_size_check[CV_M5_N == CV_LC_N ? 1 : -1];
+/* ...or if the views do not see exactly the scorer and STM cues. */
+typedef char cv_views_size_check[CV_CUES + STM_K == CV_HD_CUES + 1 ? 1 : -1];
 
 struct code_vad {
     cv_frontend frontend;
@@ -30,6 +38,11 @@ struct code_vad {
     cv_context context;
     cv_texture texture;
     cv_temporal temporal;
+    cv_stm stm;
+    cv_views views;
+    cv_logit_ctx ctx;
+    float presence; /* this frame's, for STM and the views */
+    int active_run; /* U3 onset ramp: active frames, capped; one back per quiet frame */
 };
 
 /* C99 has no max_align_t; this union stands in for it. */
@@ -82,6 +95,9 @@ void code_vad_reset(code_vad *vad)
     cv_context_reset(&vad->context);
     cv_texture_reset(&vad->texture);
     cv_temporal_reset(&vad->temporal);
+    cv_stm_reset(&vad->stm);
+    cv_views_reset(&vad->views);
+    cv_logit_ctx_reset(&vad->ctx);
 }
 
 static float mean_of(const float *x, int n)
@@ -116,6 +132,7 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     cv_shape_run(&vad->shape, spectrum.power, spectrum.band, &shape);
     cv_spectral_run(&vad->spectral, spectrum.power, &spectral);
     cv_noise_floor_update(&vad->noise, spectrum.band, &pitch, &rise);
+    vad->presence = cv_presence(rise.llr);
     cv_activity_update(&vad->activity, rise.llr, rise.snr, rise.level_db, &act);
     cv_context_update(&vad->context, rise.llr, &pitch);
     cv_texture_update(&vad->texture, rise.llr, &pitch, &shape, &spectral);
@@ -140,6 +157,31 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     memcpy(cue + CV_CUE_ACTIVE, act.active, sizeof(act.active));
 }
 
+/* L2..L4 of the AVA head: log-odds that the sound is talking, whatever its
+ * level. Call after analyse() on the same frame. The U3 (singing, laughter)
+ * veto is off for the first CV_RAMP_T0 active frames after a start, reset or
+ * quiet spell, and full CV_RAMP_LEN frames later: singing and laughter are
+ * sustained, onsets are not. */
+static float kind_of(code_vad *vad, const int16_t frame[CV_FRAME], const float cue[CV_CUES])
+{
+    float all[CV_HD_CUES + 1], v[CV_HD_FEATS], c[CV_LC_N], logit, g;
+    cv_head1 o;
+
+    memcpy(all, cue, CV_CUES * sizeof(float));
+    cv_stm_run(&vad->stm, &vad->frontend.fft, frame, vad->presence, all + CV_CUES);
+    cv_views_update(&vad->views, all, vad->presence, v);
+    cv_head_stage1(v, &o);
+    cv_logit_ctx_update(&vad->ctx, o.logit, c);
+    logit = cv_head_stage2(c);
+    if (vad->presence > 0.3f || logit > 0.0f)
+        vad->active_run += vad->active_run < CV_RAMP_T0 + CV_RAMP_LEN;
+    else
+        vad->active_run -= vad->active_run > 0;
+    g = (float)(vad->active_run - CV_RAMP_T0) / CV_RAMP_LEN;
+    g = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g;
+    return logit + g * o.penalty;
+}
+
 float code_vad_push_frame(code_vad *vad,
                           const int16_t frame[CODE_VAD_FRAME_SAMPLES],
                           int *is_speech)
@@ -148,7 +190,7 @@ float code_vad_push_frame(code_vad *vad,
     int decision;
 
     analyse(vad, frame, cue);
-    prob = cv_temporal_update(&vad->temporal, cv_kind(cue), cv_active(cue),
+    prob = cv_temporal_update(&vad->temporal, kind_of(vad, frame, cue), cv_active(cue),
                               cue[CV_CUE_EVIDENCE], &decision);
     if (is_speech)
         *is_speech = decision;

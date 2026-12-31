@@ -34,8 +34,6 @@ enum {
     CV_CUES = CV_CUE_ACTIVE + CV_AC_CUES
 };
 
-/* Log-odds that the sound is talking, whatever its level. */
-float cv_kind(const float cue[CV_CUES]);
 /* Log-odds that it is sounding in this frame. */
 float cv_active(const float cue[CV_CUES]);
 

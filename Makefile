@@ -3,8 +3,12 @@ PYTHON ?= python3
 BUILD := build
 WARN := -std=c99 -Wall -Wextra -Werror
 INC := -Iinclude -Isrc
-# Speed where the work is per bin (l0..l2) and in the int8 tables (l4), size elsewhere.
-OPT = -Os
+# Size everywhere (GCC >= 12 for -Oz), with link-time optimisation and section GC;
+# speed only in the FFT, where the work is per bin. Fat LTO objects, so that
+# libcode_vad.a also links without GCC's LTO plugin.
+LTO := -fno-plt -flto -ffat-lto-objects -ffunction-sections -fdata-sections
+OPT = -Oz -fno-inline-functions-called-once -fno-tree-pre -fno-tree-ter \
+      -fno-guess-branch-probability $(LTO)
 REL = $(WARN) $(OPT) -fPIC -fno-asynchronous-unwind-tables $(INC)
 SAN := $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
        -fno-omit-frame-pointer $(INC)
@@ -21,7 +25,7 @@ LIB_SO := $(BUILD)/libcode_vad.so
 all: lib
 lib: $(LIB_A) $(LIB_SO)
 
-$(BUILD)/rel/l0/%.o $(BUILD)/rel/l1/%.o $(BUILD)/rel/l2/%.o $(BUILD)/rel/l4/%.o: OPT = -O2
+$(BUILD)/rel/l0/fft.o: OPT = -O2 $(LTO)
 $(BUILD)/rel/%.o: src/%.c $(HDRS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(REL) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
@@ -32,7 +36,7 @@ $(LIB_A): $(OBJS)
 
 # Only code_vad_* is exported; one R+X load segment instead of a padded R, RX and R.
 $(LIB_SO): $(OBJS) tools/code_vad.vers
-	$(CC) -shared -Wl,--version-script=tools/code_vad.vers -Wl,-z,noseparate-code -o $@ $(OBJS) -lm
+	$(CC) -shared -Wl,--version-script=tools/code_vad.vers -Wl,-z,noseparate-code -Wl,--gc-sections -flto -o $@ $(OBJS) -lm
 
 check: test-invariants test-regressions
 
@@ -94,18 +98,18 @@ $(BUILD)/test_regressions_san: tests/test_regressions.c $(SRCS) $(HDRS)
 test-regressions: $(BUILD)/test_regressions_san
 	$(BUILD)/test_regressions_san
 
+# Under LTO the objects hold no machine code, so this measures the linked library.
+LINKED_BYTES = size -A $(LIB_SO) | awk '$$1 ~ /^\.(text|rodata)/ {n += $$2} END {print n}'
 size: lib
-	@echo "release .text+.rodata (bytes):"
-	@size -A $(LIB_A) | awk '/\(ex / {obj = $$1} $$1 ~ /^\.(text|rodata)/ {n += $$2} \
-	  $$1 == "Total" {printf "  %-14s %5d\n", obj, n; t += n; n = 0} \
-	  END {printf "  libcode_vad.a  %5d (%.2f KiB)\n", t, t / 1024}'
+	@echo "release linked sections of libcode_vad.so (bytes):"
+	@size -A $(LIB_SO) | awk '$$1 ~ /^\.(text|rodata|data|bss)/ {printf "  %-14s %5d\n", $$1, $$2; \
+	  if ($$1 ~ /^\.(text|rodata)/) t += $$2} END {printf "  .text+.rodata  %5d (%.2f KiB)\n", t, t / 1024}'
 	@strip -o $(BUILD)/libcode_vad.stripped.so $(LIB_SO)
 	@stat -c 'libcode_vad.so stripped file: %s bytes' $(BUILD)/libcode_vad.stripped.so
 
 # Pure-C RTF. BENCH_ARGS takes WAV files or directories (default: synthetic).
-$(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(HDRS)
-	$(CC) $(WARN) -O3 -Iinclude $(CFLAGS) \
-	  -DCV_CODE_RODATA_BYTES=$$(size -A $(LIB_A) | awk '$$1 ~ /^\.(text|rodata)/ {n += $$2} END {print n}') \
+$(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(LIB_SO) $(HDRS)
+	$(CC) $(WARN) -O3 -Iinclude $(CFLAGS) -DCV_CODE_RODATA_BYTES=$$($(LINKED_BYTES)) \
 	  $< $(LIB_A) -o $@ -lm
 
 bench-rtf: $(BUILD)/bench_rtf

@@ -26,8 +26,8 @@ class BuildLib(build_ext):
         os.makedirs(os.path.dirname(out), exist_ok=True)
         msvc = self.compiler.compiler_type == "msvc"
         objs = []
-        for src in ext.sources:  # as the Makefile: speed in l0..l2 and l4, size elsewhere
-            fast = re.search(r"src[/\\]l[0-24][/\\]", src) is not None
+        for src in ext.sources:  # as the Makefile, less LTO: speed in the FFT, size elsewhere
+            fast = re.search(r"src[/\\]l0[/\\]fft\.c$", src) is not None
             if msvc:
                 objs += self.compiler.compile([src], self.build_temp, include_dirs=["include", "src"],
                                               extra_postargs=["/O2" if fast else "/O1"])

@@ -223,14 +223,11 @@ def report(B,F,fit,name):
 def export(M,out=None):
     lit=lambda v:f"{v:.6g}" if any(ch in f"{v:.6g}" for ch in ".e") else f"{v:.6g}.0"
     row=lambda a:"{"+", ".join(lit(float(v))+"f" for v in a)+"}"
-    nd=M.A.shape[1]; p=m.ROOT/"src/l4/scorer.c"; s=p.read_text(); a,r=s.split("/* fit.py: begin */\n"); r=r.split("/* fit.py: end */\n")[1]
-    t=f"#define DIMS {nd}\n#define CLASSES {len(M.c)}\n#define TALKING {M.talk}\n"
-    t+=f"static const float mean[CV_CUES] = {row(np.r_[M.mu,M.amu])};\nstatic const float per_sd[CV_CUES] = {row(np.r_[1/M.sd,1/M.asd])};\n"
-    iblock=lambda n,rows:f"static const signed char {n} = {{\n"+"".join("    {"+", ".join(str(int(v)) for v in x)+"},\n" for x in rows)+"};\n"
-    t+=f"static const float axis_scale[CV_KIND_CUES] = {row(M.As)};\n"+iblock("axis[CV_KIND_CUES][DIMS]",M.Aq)
-    t+=f"static const float centre_scale[CLASSES] = {row(M.cs)};\n"+iblock("centre[CLASSES][DIMS]",M.cq)
-    t+=f"static const float whiten_scale[CLASSES] = {row(M.Us)};\n"+iblock("whiten[CLASSES][DIMS * (DIMS + 1) / 2]",M.Uq)
-    t+=f"static const float offset[CLASSES] = {row(M.off)};\nstatic const float active[CV_CUES - CV_KIND_CUES] = {row(M.w)};\n#define ACTIVE_BIAS {lit(M.b)}f\n"
+    p=m.ROOT/"src/l4/scorer.c"; s=p.read_text(); a,r=s.split("/* fit.py: begin */\n"); r=r.split("/* fit.py: end */\n")[1]
+    # The kind model is fitted and scored above, but only the active scorer ships:
+    # the kind log-odds come from the AVA head (src/l4/head.c).
+    t=f"static const float mean[CV_CUES - CV_KIND_CUES] = {row(M.amu)};\nstatic const float per_sd[CV_CUES - CV_KIND_CUES] = {row(1/M.asd)};\n"
+    t+=f"static const float active[CV_CUES - CV_KIND_CUES] = {row(M.w)};\n#define ACTIVE_BIAS {lit(M.b)}f\n"
     (m.Path(out) if out else p).write_text(a+"/* fit.py: begin */\n"+t+"/* fit.py: end */\n"+r)
 
 if __name__=="__main__":

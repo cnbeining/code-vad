@@ -208,10 +208,10 @@ The library is plain C99 with no configuration step. Compile every
 cc -std=c99 -O2 -Iinclude -Isrc -c src/l*/*.c
 ```
 
-The Makefile compiles `src/l0`..`src/l2` (per-bin work: FFT, front-end,
-features) and `src/l4` (the int8 scorer tables) with `-O2`, and `src/l3`,
-`src/l5` and `src/l6` with `-Os`, to keep the library small. Compiling
-everything with one level also works.
+The Makefile compiles `src/l0/fft.c` (the per-bin work) with `-O2` and
+everything else with `-Oz` (GCC 12 or later), all with `-flto` and section
+garbage collection, to keep the library small. Compiling everything with one
+level also works, and gives the same outputs.
 
 Internal functions are named with a `cv_` prefix and have external linkage.
 If your project already uses that prefix, check for clashes. (The shared
