@@ -43,6 +43,7 @@ struct code_vad {
     cv_logit_ctx ctx;
     float presence; /* this frame's, for STM and the views */
     int active_run; /* U3 onset ramp: active frames, capped; one back per quiet frame */
+    int zeros; /* all-zero frames in a row, capped at SILENT_RESET */
 };
 
 /* C99 has no max_align_t; this union stands in for it. */
@@ -83,6 +84,15 @@ void code_vad_destroy(code_vad *vad)
     free(vad);
 }
 
+/* The AVA head's state (l2/stm, l3/views, l3/logit_ctx, the ramp) to its start. */
+static void reset_head(code_vad *vad)
+{
+    cv_stm_reset(&vad->stm);
+    cv_views_reset(&vad->views);
+    cv_logit_ctx_reset(&vad->ctx);
+    vad->active_run = 0;
+}
+
 void code_vad_reset(code_vad *vad)
 {
     memset(vad, 0, sizeof(*vad)); /* padding too: no byte survives */
@@ -95,9 +105,7 @@ void code_vad_reset(code_vad *vad)
     cv_context_reset(&vad->context);
     cv_texture_reset(&vad->texture);
     cv_temporal_reset(&vad->temporal);
-    cv_stm_reset(&vad->stm);
-    cv_views_reset(&vad->views);
-    cv_logit_ctx_reset(&vad->ctx);
+    reset_head(vad);
 }
 
 static float mean_of(const float *x, int n)
@@ -157,6 +165,12 @@ static void analyse(code_vad *vad, const int16_t frame[CV_FRAME],
     memcpy(cue + CV_CUE_ACTIVE, act.active, sizeof(act.active));
 }
 
+/* Digital silence (an all-zero frame) is not talking. The head's state is
+ * left alone through it, so a dropout costs nothing and the head meets the
+ * next sound as it was, or, after SILENT_RESET frames of it, as at a start. */
+#define SILENT_LOGIT -4.0f
+#define SILENT_RESET 100
+
 /* L2..L4 of the AVA head: log-odds that the sound is talking, whatever its
  * level. Call after analyse() on the same frame. The U3 (singing, laughter)
  * veto is off for the first CV_RAMP_T0 active frames after a start, reset or
@@ -166,7 +180,16 @@ static float kind_of(code_vad *vad, const int16_t frame[CV_FRAME], const float c
 {
     float all[CV_HD_CUES + 1], v[CV_HD_FEATS], c[CV_LC_N], logit, g;
     cv_head1 o;
+    int n, sound = 0;
 
+    for (n = 0; n < CV_FRAME; n++)
+        sound |= frame[n];
+    if (!sound) {
+        if (vad->zeros < SILENT_RESET && ++vad->zeros == SILENT_RESET)
+            reset_head(vad);
+        return SILENT_LOGIT;
+    }
+    vad->zeros = 0;
     memcpy(all, cue, CV_CUES * sizeof(float));
     cv_stm_run(&vad->stm, &vad->frontend.fft, frame, vad->presence, all + CV_CUES);
     cv_views_update(&vad->views, all, vad->presence, v);

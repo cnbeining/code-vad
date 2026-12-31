@@ -206,9 +206,11 @@ def make(target, *flags):
 
 def size():
     said = run("size", "make", "size")
-    library = re.search(r"libcode_vad\.a\s+(\d+) \(", said)[1]
+    library = re.search(r"\.text\+\.rodata\s+(\d+) \(", said)[1]
     stripped = re.search(r"stripped file: (\d+) bytes", said)[1]
-    return f"libcode_vad.a .text+.rodata {library} bytes, stripped .so {stripped} bytes"
+    room = re.search(r"(\d+) bytes before the file grows", said)[1]
+    return (f"libcode_vad.so linked .text+.rodata {library} bytes, stripped .so {stripped} bytes, "
+            f"{room} bytes of page room")
 
 
 def causality():

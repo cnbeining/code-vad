@@ -12,7 +12,10 @@ byte for byte (the round trip).
 Schema (JSON numbers; floats are rounded to float32, and the bf16 fields to bf16
 by round-half-away on the float32 bits, as the fitting scripts do):
   feat       [NU] int     view index (0..294) of each normalised input z[i]; the
-                          first len(m2_w[0]) are M2's inputs, the rest only U3's
+                          first len(m2_w[0]) are M2's inputs, the rest only U3's.
+                          Each of the two runs is stored sorted (M2's columns,
+                          norm_* and v_idx permuted to match), as uint8 steps
+                          from 0 at the start of each run; uint16 if a step > 255
   norm_mu    [NU] bf16    z[i] = (view[feat[i]] - norm_mu[i]) * norm_isd[i]
   norm_isd   [NU] bf16
   prior_raw  [59] bf16    start values of the cue EMAs (l3/views.c)
@@ -113,7 +116,15 @@ def emit(m):
     prior, k0 = float(m.get("prior", DEFAULTS["prior"])), int(m.get("k0", DEFAULTS["k0"]))
     need(0.0 < prior < 1.0 and k0 >= 0, "prior must be in (0, 1), k0 >= 0")
 
-    d = [feat[0]] + [b - a for a, b in zip(feat, feat[1:])]
+    # Sort each run; z positions move with their view, so the model is unchanged.
+    order = sorted(range(N), key=lambda i: feat[i]) + sorted(range(N, nu), key=lambda i: feat[i])
+    if order != list(range(nu)):
+        where = {old: new for new, old in enumerate(order)}
+        feat = [feat[i] for i in order]
+        m = dict(m, norm_mu=[m["norm_mu"][i] for i in order], norm_isd=[m["norm_isd"][i] for i in order])
+        m2w = [[r[i] for i in order[:N]] for r in m2w]
+        rows = [[where[int(v)] for v in r] for r in rows]
+    d = [b - (a if i != N else 0) for i, (a, b) in enumerate(zip([0] + feat, feat))]
     delta = all(0 <= v <= 255 for v in d)
     feat_t, feat_v = ("uint8_t", d) if delta else ("uint16_t", feat)
 
@@ -151,7 +162,7 @@ def emit(m):
         f"#define CV_K0 {k0}",
         f"#define CV_PRIOR {flit(prior)}",
         f"#define CV_NU {nu} /* normalised inputs: M2's, then U3's extra ones */",
-        f"#define CV_FEAT_DELTA {int(delta)} /* 1: cv_feat holds steps between view indices */",
+        f"#define CV_FEAT_DELTA {int(delta)} /* 1: cv_feat holds steps, from 0 again at CV_M2_N */",
         f"#define CV_M2_K {K}",
         f"#define CV_M2_KS {ks} /* the first CV_M2_KS subclasses are speech */",
         f"#define CV_M2_N {N}",
@@ -179,8 +190,12 @@ def extract():
         body = re.search(rf"\b{name}(?:\[\w+\])+ = (\{{.*?\}});$", c, re.M).group(1)
         return json.loads(re.sub(r"(\d)f\b", r"\1", body.replace("{", "[").replace("}", "]")))
 
-    fd = arr("cv_feat")
-    feat = [sum(fd[:i + 1]) for i in range(len(fd))] if int(define("CV_FEAT_DELTA")) else fd
+    fd, n2 = arr("cv_feat"), int(define("CV_M2_N"))
+    if int(define("CV_FEAT_DELTA")):
+        feat = [sum(fd[:i + 1]) for i in range(min(n2, len(fd)))]
+        feat += [sum(fd[n2:i + 1]) for i in range(n2, len(fd))]
+    else:
+        feat = fd
     u = lambda v: [bf16_float(x) for x in v]
     th = arr("cv_u3_th") + [float(define("CV_U3_BIAS"))]
     vidx = arr("cv_v_idx")

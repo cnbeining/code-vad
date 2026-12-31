@@ -37,8 +37,8 @@ void cv_head_stage1(const float v[CV_HD_FEATS], cv_head1 *o)
     int i, k, j = 0;
 
     for (i = 0; i < CV_NU; i++) {
-#if CV_FEAT_DELTA
-        j += cv_feat[i];
+#if CV_FEAT_DELTA /* steps within two ascending runs: M2's inputs, then U3's extra ones */
+        j = (CV_NU > CV_M2_N && i == CV_M2_N ? 0 : j) + cv_feat[i];
 #else
         j = cv_feat[i];
 #endif

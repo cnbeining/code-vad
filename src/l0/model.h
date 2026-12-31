@@ -8,7 +8,7 @@
 #define CV_K0 30
 #define CV_PRIOR 5.246229172e-01f
 #define CV_NU 128 /* normalised inputs: M2's, then U3's extra ones */
-#define CV_FEAT_DELTA 1 /* 1: cv_feat holds steps between view indices */
+#define CV_FEAT_DELTA 1 /* 1: cv_feat holds steps, from 0 again at CV_M2_N */
 #define CV_M2_K 11
 #define CV_M2_KS 4 /* the first CV_M2_KS subclasses are speech */
 #define CV_M2_N 128

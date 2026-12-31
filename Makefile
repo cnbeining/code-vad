@@ -9,7 +9,7 @@ INC := -Iinclude -Isrc
 LTO := -fno-plt -flto -ffat-lto-objects -ffunction-sections -fdata-sections
 OPT = -Oz -fno-inline-functions-called-once -fno-tree-pre -fno-tree-ter \
       -fno-guess-branch-probability $(LTO)
-REL = $(WARN) $(OPT) -fPIC -fno-asynchronous-unwind-tables $(INC)
+REL = $(WARN) $(OPT) -fno-math-errno -fPIC -fno-asynchronous-unwind-tables $(INC)
 SAN := $(WARN) -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all \
        -fno-omit-frame-pointer $(INC)
 
@@ -20,7 +20,7 @@ LIB_A := $(BUILD)/libcode_vad.a
 LIB_SO := $(BUILD)/libcode_vad.so
 
 .PHONY: all lib check check-dsm check-dsm-negative test-invariants \
-        test-regressions size bench-rtf dump-cues check-eval pre-audit clean
+        test-regressions size try-model bench-rtf dump-cues check-eval pre-audit clean
 
 all: lib
 lib: $(LIB_A) $(LIB_SO)
@@ -35,8 +35,12 @@ $(LIB_A): $(OBJS)
 	$(AR) rcs $@ $^
 
 # Only code_vad_* is exported; one R+X load segment instead of a padded R, RX and R.
+# No start files: nothing here runs at load or unload, and crtbeginS/crtendS cost
+# about 1 KiB of the segment (_init/_fini, TM clones, four weak imports).
+SO_LINK = -shared -nostartfiles -Wl,--version-script=tools/code_vad.vers \
+          -Wl,-z,noseparate-code -Wl,--gc-sections -flto
 $(LIB_SO): $(OBJS) tools/code_vad.vers
-	$(CC) -shared -Wl,--version-script=tools/code_vad.vers -Wl,-z,noseparate-code -Wl,--gc-sections -flto -o $@ $(OBJS) -lm
+	$(CC) $(SO_LINK) -o $@ $(OBJS) -lm
 
 check: test-invariants test-regressions
 
@@ -106,6 +110,23 @@ size: lib
 	  if ($$1 ~ /^\.(text|rodata)/) t += $$2} END {printf "  .text+.rodata  %5d (%.2f KiB)\n", t, t / 1024}'
 	@strip -o $(BUILD)/libcode_vad.stripped.so $(LIB_SO)
 	@stat -c 'libcode_vad.so stripped file: %s bytes' $(BUILD)/libcode_vad.stripped.so
+	@readelf -lW $(BUILD)/libcode_vad.stripped.so | awk '$$1 == "LOAD" {print $$2, $$5}' | \
+	  { read _ rx; read rw _; echo "R+X segment ends at $$rx, RW segment at $$rw:" \
+	    "$$((rw - rx)) bytes before the file grows by a 4 KiB page"; }
+
+# A candidate head in about 2 s: its tables into src/l0, the release .so and its
+# size, and the regression tests on the release objects, without sanitizers (run
+# make check before a commit). Regenerate from the shipped JSON, or check out
+# src/l0/model.h and src/l0/model.c, to go back.
+#   make try-model MODEL=exported_model.json
+$(BUILD)/test_regressions_fast: tests/test_regressions.c $(LIB_A) $(HDRS)
+	$(CC) $(WARN) -O2 $(INC) $< $(LIB_A) -o $@ -lm
+
+try-model:
+	@test -n '$(MODEL)' || { echo 'usage: make try-model MODEL=exported_model.json' >&2; exit 2; }
+	$(PYTHON) tools/gen_model_c.py '$(MODEL)'
+	@$(MAKE) --no-print-directory -j$(JOBS) size $(BUILD)/test_regressions_fast
+	$(BUILD)/test_regressions_fast
 
 # Pure-C RTF. BENCH_ARGS takes WAV files or directories (default: synthetic).
 $(BUILD)/bench_rtf: tools/bench_rtf.c $(LIB_A) $(LIB_SO) $(HDRS)
