@@ -191,7 +191,7 @@ float code_vad_push_frame(code_vad *vad,
 
     analyse(vad, frame, cue);
     prob = cv_temporal_update(&vad->temporal, kind_of(vad, frame, cue), cv_active(cue),
-                              cue[CV_CUE_EVIDENCE], &decision);
+                              &decision);
     if (is_speech)
         *is_speech = decision;
     return prob;
