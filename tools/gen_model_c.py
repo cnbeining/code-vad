@@ -177,8 +177,19 @@ def emit(m):
         "",
         "typedef uint8_t cv_idx;",
     ] + [f"extern {t} {nm}{dim};" for t, nm, dim, _ in decl] + ["#endif", ""]
-    c = ['#include "l0/model.h"', ""] + [f"{t} {nm}{dim} = {v};" for t, nm, dim, v in decl] + [""]
+    c = ['#include "l0/model.h"', ""] + [wrap(f"{t} {nm}{dim} = {v};") for t, nm, dim, v in decl] + [""]
     return "\n".join(h), "\n".join(c)
+
+
+def wrap(line, width=100):
+    """Break a long initializer after commas: C99 only promises 4095-character lines."""
+    out, cur = [], ""
+    for tok in re.split(r"(?<=,)", line):
+        if cur and len(cur) + len(tok) > width:
+            out.append(cur)
+            cur = "    "
+        cur += tok
+    return "\n".join(out + [cur])
 
 
 def extract():
@@ -187,7 +198,8 @@ def extract():
     define = lambda k: re.search(rf"^#define {k} (\S+)", h, re.M).group(1).rstrip("f")
 
     def arr(name):
-        body = re.search(rf"\b{name}(?:\[\w+\])+ = (\{{.*?\}});$", c, re.M).group(1)
+        body = re.search(rf"\b{name}(?:\[\w+\])+ = (\{{.*?\}});$", c, re.M | re.S).group(1)
+        body = re.sub(r"\s+", "", body)
         return json.loads(re.sub(r"(\d)f\b", r"\1", body.replace("{", "[").replace("}", "]")))
 
     fd, n2 = arr("cv_feat"), int(define("CV_M2_N"))

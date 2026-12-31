@@ -17,7 +17,7 @@ typedef struct {
     short k0[STM_NB], nk[STM_NB];
     signed char reg[STM_NB];
     /* mutable state */
-    unsigned t;
+    int started; /* 0 until the first frame: the window history is primed from it */
     float buf[STM_WIN];
     float mean[STM_NB], L1[STM_NB], L2[STM_NB];
     float z[STM_NDCT][3][2], Er[4][3];

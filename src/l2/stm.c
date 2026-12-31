@@ -78,7 +78,7 @@ void cv_stm_run(cv_stm *s, const cv_fft *fft, const int16_t frame[CV_FRAME], flo
     memmove(s->buf, s->buf + CV_FRAME, (STM_WIN - CV_FRAME) * sizeof(float));
     for (n = 0; n < CV_FRAME; n++)
         s->buf[STM_WIN - CV_FRAME + n] = (float)frame[n] * (1.0f / 32768.0f);
-    if (!s->t) /* the window history starts as copies of the first hop */
+    if (!s->started) /* the window history starts as copies of the first hop */
         for (n = 0; n < STM_WIN - CV_FRAME; n++)
             s->buf[n] = (float)frame[(n + 2 * CV_FRAME - (STM_WIN - CV_FRAME)) % CV_FRAME] * (1.0f / 32768.0f);
     for (n = 0; n < STM_WIN; n++)
@@ -92,7 +92,7 @@ void cv_stm_run(cv_stm *s, const cv_fft *fft, const int16_t frame[CV_FRAME], flo
             e += s->w[used++] * (re[k] * re[k] + im[k] * im[k]);
         L[b] = logf(e + EPS_P);
     }
-    if (!s->t)
+    if (!s->started)
         for (b = 0; b < STM_NB; b++)
             s->mean[b] = s->L1[b] = s->L2[b] = L[b];
     /* ---- family 1: separable scale x rate modulation on the bed-removed spectrum ---- */
@@ -163,5 +163,5 @@ void cv_stm_run(cv_stm *s, const cv_fft *fft, const int16_t frame[CV_FRAME], flo
         s->L2[b] = s->L1[b];
         s->L1[b] = L[b];
     }
-    s->t++;
+    s->started = 1;
 }

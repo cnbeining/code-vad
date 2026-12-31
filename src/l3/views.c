@@ -54,5 +54,5 @@ void cv_views_update(cv_views *s, const float cue[CV_HD_CUES + 1], float presenc
         v[i + 4 * CV_HD_CUES] = s->jit[i];
         i++;
     }
-    s->t++;
+    s->t += s->t < CV_T_MAX;
 }
