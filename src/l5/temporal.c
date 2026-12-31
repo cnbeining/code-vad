@@ -4,10 +4,10 @@
 #include "l5/temporal.h"
 
 /* Chosen on ava_train and vad-train-ext folds 1-4 only (thread 81): the gate
- * weight is the largest that keeps ava_train AUC >= 0.933; ON and OFF give the
- * same decision miss on folds 1-4 clean speech as main 6774ddf (0.0364), with
- * the narrowest gap that puts ON above the head's start-up transient on a clean
- * tone (+0.34 at -23 dBFS, regression C). */
+ * weight is the largest that keeps ava_train AUC >= 0.933. ON sits above the
+ * head's start-up transient on a clean tone (+0.34 at -23 dBFS, regression C);
+ * OFF is the lowest that ends decisions within 60 ms of speech on folds 1-4
+ * (main 6774ddf: 80 ms there, which reads 20 ms longer on dev). */
 #ifndef L5_GATE
 #define L5_GATE 0.4f      /* log-odds taken off per unit of quiet (active < 0) */
 #endif
@@ -18,7 +18,7 @@
 #define L5_ON 0.4043f     /* decision hysteresis, on the smoothed log-odds */
 #endif
 #ifndef L5_OFF
-#define L5_OFF -0.7957f
+#define L5_OFF -0.575f
 #endif
 
 void cv_temporal_reset(cv_temporal *t)
