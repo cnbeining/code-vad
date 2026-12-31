@@ -5,9 +5,11 @@ pure C99 DSP. It has no neural network and no runtime dependency other than
 libm. It reads audio in 10 ms frames (160 samples), is causal, and returns
 a speech probability and a 0/1 decision for each frame.
 
-- Stripped `libcode_vad.so` is about 18 KiB (18344 bytes, Linux x86_64, gcc).
-- The detector state is about 10 KiB. Query `code_vad_state_size()` at run
-  time for the exact size.
+- Stripped `libcode_vad.so` is about 21.2 KiB (21688 bytes, Linux x86_64, gcc).
+- The detector state is about 19 KiB (19720 bytes on Linux x86_64, gcc). Query
+  `code_vad_state_size()` at run time for the exact size.
+- About 530x faster than real time on one core (pure-C real-time factor
+  0.00188, AMD Ryzen 5 PRO 3400G).
 - `code_vad_push_frame` never allocates. `code_vad_init` builds the detector
   in memory you provide, with no heap use at all.
 - Output does not depend on input level from about -10 down to -55 dBFS RMS.
@@ -112,11 +114,12 @@ A complete streaming example that reads a WAV file is in
 
 ## Probability and decision
 
-The probability is smoothed over time. The built-in decision applies
-hysteresis to it: it turns on when the probability reaches 0.0570383 and off
-when it falls below 0.0515457. These low values are deliberate; they are the
-operating point the detector was tuned for. In clear speech the probability is
-typically 0.6 to 0.98, in silence near 0.01.
+The probability is the logistic of a smoothed speech log-odds: it rises at
+once, and falls slowly only while there is sound. The built-in decision applies
+hysteresis to that log-odds: it turns on at 0.4043 and off below -0.575, that
+is when the probability reaches about 0.600 and when it falls below about
+0.360. In clear speech the probability is typically above 0.9; in silence and
+room tone it is about 0.03.
 
 Use the built-in decision unless you have a reason not to. In Python,
 `threshold=None` (the default everywhere) selects it; passing a float replaces
@@ -130,13 +133,16 @@ layer. `make check-dsm` enforces this.
 
 | Layer | Directory | Role |
 |-------|-----------|------|
-| L0 | `src/l0` | types, FFT, math |
+| L0 | `src/l0` | types, FFT, math, generated head tables (`model.c`) |
 | L1 | `src/l1` | front-end |
-| L2 | `src/l2` | independent features: pitch, shape, spectral |
-| L3 | `src/l3` | adaptive state: noise_floor, activity, context, texture |
-| L4 | `src/l4` | pure frame scorer |
-| L5 | `src/l5` | temporal state machine (2-state HMM + hysteresis) |
-| L6 | `src/l6` | C ABI (`include/code_vad.h`) |
+| L2 | `src/l2` | independent features: pitch, shape, spectral, spectro-temporal modulation (STM) |
+| L3 | `src/l3` | adaptive state: noise_floor, activity, context, texture, causal views (0.1/0.5/1.5 s), head logit context |
+| L4 | `src/l4` | pure frame scorers: activity, and the head (M2 subclass log-sum-exp, M5 logit-context combiner, U3 singing/laughter veto) |
+| L5 | `src/l5` | activity-gated, non-saturating smoothing of the head log-odds + hysteresis |
+| L6 | `src/l6` | C ABI (`include/code_vad.h`), U3 onset ramp |
+
+No layer contains a neural network. Benchmark results for each build are in
+[LEDGER.md](https://github.com/cnbeining/code-vad/blob/main/LEDGER.md).
 
 ## Build and test
 

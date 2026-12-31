@@ -1,6 +1,6 @@
 # Python API
 
-Package `code-vad`, imported as `code_vad`. Version 0.1.0, Python 3.9 or newer,
+Package `code-vad`, imported as `code_vad`. Version 0.2.0, Python 3.9 or newer,
 no runtime dependencies.
 
 The package is a ctypes binding to a pure C99 shared library shipped inside it
@@ -64,9 +64,10 @@ ffmpeg -i in.mp3 -ac 1 -ar 16000 -c:a pcm_s16le out.wav
 | `FRAME_SAMPLES` | 160 |
 | `FRAME_MS` | 10 |
 | `FRAME_BYTES` | 320 |
-| `__version__` | `"0.1.0"` |
+| `__version__` | `"0.2.0"` |
 
-`state_size() -> int` returns the bytes of C state per detector (about 10 KiB).
+`state_size() -> int` returns the bytes of C state per detector (about 19 KiB; 19720 on Linux
+x86_64).
 
 ## Vad
 
@@ -81,10 +82,10 @@ stream's audio in order and call `reset()` before starting a new stream.
 `threshold` selects how the per-frame decision is made:
 
 - `None` (default): the detector's built-in decision. It applies hysteresis to
-  the smoothed probability: on at `prob >= 0.0570383`, off below
-  `0.0515457`. These low values are deliberate; they are the operating point
-  the detector was tuned for. In clear speech the probability is typically 0.6
-  to 0.98, in silence near 0.01.
+  the smoothed speech log-odds: on at `>= 0.4043`, off below `-0.575`, that
+  is at a probability of about 0.600 and below about 0.360. In clear speech
+  the probability is typically above 0.9; in silence and room tone it is
+  about 0.03.
 - a float: the decision is `prob >= threshold` for each frame, with no
   hysteresis.
 
@@ -304,8 +305,9 @@ it = code_vad.VADIterator()
 - No model argument: drop `model` from `get_speech_timestamps` and
   `VADIterator`.
 - The probability scale differs. silero-vad's default threshold of 0.5 does
-  not carry over: the built-in decision here switches on at 0.0570383. Leave
-  `threshold=None` unless you have measured a better value on your own data.
+  not carry over: the built-in decision here switches on at a probability of
+  about 0.600 and off below about 0.360. Leave `threshold=None` unless you
+  have measured a better value on your own data.
 - silero-vad's `read_audio` returns a float torch tensor and resamples;
   `code_vad.read_audio` returns PCM16 bytes and accepts only 16 kHz mono
   16-bit WAV. Both `get_speech_timestamps` functions take their own

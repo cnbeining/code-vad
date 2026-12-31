@@ -178,9 +178,13 @@ class Model:
         return np.logaddexp.reduce(g[:s.talk], 0) - np.logaddexp.reduce(g[s.talk:], 0)
     def active(s,x): return np.clip((x[:,s.nk:]-s.amu)/s.asd,-CLIP,CLIP)@s.w+s.b
 
-L5=cu.constants("src/l5/temporal.c")
+# The Phase-3 forward HMM that src/l5/temporal.c ran up to 6774ddf. Since 20623cb the shipped L5
+# gates the AVA head's log-odds instead and defines none of these, so they are frozen here:
+# the dev report below scores the kind model through this legacy HMM, not the shipped detector.
+L5={"FRAME_WORTH":.06,"FRESH_BONUS":3.,"FRESH_USED":.15,"FRESH_BACK":.02,"EVIDENCE_MAX":8.,"DEAD":.05,
+    "START":.0035,"STOP":.012,"COLD":-2.,"ATTACK":.7,"RELEASE":.95,"ON":.0570383,"OFF":.0515457}
 def temporal(xs,M,**over):
-    """src/l5/temporal.c on many clips at once; its constants are read from there"""
+    """the legacy Phase-3 L5 HMM (constants L5 above) on many clips at once"""
     c={**L5,**over}; ks=[M.kind(x) for x in xs]; n=max(map(len,ks)); K=np.zeros((n,len(ks))); A=np.full((n,len(ks)),-30.); V=np.zeros((n,len(ks)))
     for i,x in enumerate(xs): K[:len(x),i]=ks[i]; A[:len(x),i]=M.active(x); V[:len(x),i]=np.minimum(1,x[:,0]/c["DEAD"])
     now=logistic(A); L=np.full(len(ks),c["COLD"]); p=np.zeros(len(ks)); fresh=np.ones(len(ks)); o=np.zeros_like(K)

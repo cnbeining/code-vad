@@ -35,7 +35,7 @@ typedef struct code_vad code_vad;   /* opaque */
 
 ### `size_t code_vad_state_size(void)`
 
-Bytes needed for a caller-provided state buffer. About 10 KiB (10720 bytes on
+Bytes needed for a caller-provided state buffer. About 19 KiB (19720 bytes on
 a Linux x86_64 gcc build); the exact value depends on the platform and
 compiler, so query it at run time rather than hard-coding it.
 
@@ -128,15 +128,16 @@ state from one recording into another is usually not what you want.
 
 ## Probability and decision
 
-The probability is smoothed over time. The decision written to `*is_speech`
-applies hysteresis to it:
+The probability is the logistic of a smoothed speech log-odds `s`: `s` rises
+at once, and falls slowly only while there is sound. The decision written to
+`*is_speech` applies hysteresis to `s`:
 
-- it turns on when the probability reaches 0.0570383;
-- it turns off when the probability falls below 0.0515457.
+- it turns on when `s >= 0.4043` (probability about 0.600);
+- it turns off when `s < -0.575` (probability about 0.360).
 
-These low values are deliberate: they are the operating point the detector was
-tuned for. Do not compare the probability to 0.5 expecting the same result. In
-clear speech the probability is typically 0.6 to 0.98, in silence near 0.01.
+Do not compare the probability to 0.5 expecting the same result. In clear
+speech the probability is typically above 0.9; in silence and room tone it is
+about 0.03.
 
 Use the built-in decision unless you have measured a better rule for your
 data. If you apply your own threshold to the probability, you also replace the
@@ -185,8 +186,9 @@ cc -std=c99 -O2 -Iinclude app.c -Lbuild -lcode_vad -lm
 
 Always link `-lm`.
 
-The stripped shared library is about 18 KiB (18344 bytes measured on Linux
-x86_64 with gcc).
+The stripped shared library is about 21.2 KiB (21688 bytes measured on Linux
+x86_64 with gcc). One core processes audio about 530x faster than real time
+(pure-C real-time factor 0.00188, AMD Ryzen 5 PRO 3400G).
 
 A complete example that streams a WAV file through the detector is
 [`examples/stream_wav.c`](../examples/stream_wav.c):
@@ -226,13 +228,13 @@ same layer. `make check-dsm` enforces this.
 
 | Layer | Directory | Role |
 |-------|-----------|------|
-| L0 | `src/l0` | types, FFT, math |
+| L0 | `src/l0` | types, FFT, math, generated head tables (`model.c`) |
 | L1 | `src/l1` | front-end |
-| L2 | `src/l2` | independent features: pitch, shape, spectral |
-| L3 | `src/l3` | adaptive state: noise_floor, activity, context, texture |
-| L4 | `src/l4` | pure frame scorer |
-| L5 | `src/l5` | temporal state machine (2-state HMM + hysteresis) |
-| L6 | `src/l6` | C ABI, the only file that includes `code_vad.h` |
+| L2 | `src/l2` | independent features: pitch, shape, spectral, spectro-temporal modulation (STM) |
+| L3 | `src/l3` | adaptive state: noise_floor, activity, context, texture, causal views (0.1/0.5/1.5 s), head logit context |
+| L4 | `src/l4` | pure frame scorers: activity, and the head (M2 subclass log-sum-exp, M5 logit-context combiner, U3 singing/laughter veto) |
+| L5 | `src/l5` | activity-gated, non-saturating smoothing of the head log-odds + hysteresis |
+| L6 | `src/l6` | C ABI, the only file that includes `code_vad.h`; U3 onset ramp |
 
 ## Batch functions in the Python wheel's library
 
