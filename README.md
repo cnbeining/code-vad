@@ -19,6 +19,23 @@ a speech probability and a 0/1 decision for each frame.
 Neural VADs (Silero, TEN) and WebRTC VAD are used only as comparators during
 development. None of them is part of the library.
 
+## Benchmarks
+
+Held-out evaluation of the frozen `libcode_vad.so` binary against neural and
+classical comparators on 16 kHz audio:
+
+| Detector | AVA-Speech (55 movies) | `vad-bench` (73 clips) | Deployed size (artifact + runtime) | Stream state | Speed (Ryzen 5 PRO 3400G) |
+|---|---|---|---|---|---|
+| **`code-vad`** | **0.9159** AUC (77.3% recall @ 9.0% FPR) | 0.9786 AUC (7.0% FA / 7.3% miss) | **21.2 KiB** (0 B runtime; 0.98% of Silero v6 ONNX) | 19.3 KiB | **531× RT** pure C (1.88 ms/s); 0.00255 Python RTF |
+| **Silero VAD v6** | 0.9135 AUC (`[-0.0048, +0.0099]` CI) | **0.9809** AUC (`[-0.0120, +0.0078]` CI) | 35.3 MiB (2.10 MiB ONNX + 33.21 MiB ORT) | 1.25 KiB\* | 0.00886 Python RTF (3.5× slower than `code-vad`) |
+| **Silero VAD v5** | 0.9049 AUC | 0.9780 AUC | 35.4 MiB (2.22 MiB ONNX + 33.21 MiB ORT) | 1.25 KiB\* | 0.01553 Python RTF (6.1× slower) |
+| **TEN VAD (10 ms)** | 0.8948 AUC | 0.9182 AUC | 1.58 MiB (305.9 KiB `.so` + 1.28 MiB `libc++`) | n/r | 0.01050 Python RTF (4.1× slower) |
+| **WebRTC VAD (mode 3)** | 71.7% recall @ 32.0% FPR (binary) | 48.5% FA / 9.7% miss (binary) | 50.7 KiB extension (0 B runtime) | **736 B** | **0.00024** Python RTF (10.6× faster) |
+
+<sub>Paired 95% bootstrap CIs are for `code-vad` minus Silero VAD v6 ROC-AUC. \*Silero API state only, excluding the ONNX Runtime arena.</sub>
+
+Silero VAD v6 leads at strict 3.16% FPR on AVA-Speech (68.3% vs. 66.0% recall) and on `vad-bench` without singing (0.9869 vs. 0.9792 AUC).
+
 ## Python quickstart
 
 The package is not on PyPI yet. Install it from a source checkout (needs a C99
@@ -155,6 +172,18 @@ python -m pip install .             # Python package
 
 Wheel building and release notes are in
 [docs/python-api.md](https://github.com/cnbeining/code-vad/blob/main/docs/python-api.md#building-and-releasing).
+
+## Companion Voice Suite
+
+`code-vad` is part of a six-library suite of pure-C99, zero-neural-runtime
+streaming voice DSP components:
+
+- [`code-vad`](https://github.com/cnbeining/code-vad) — voice activity detection (vs. Silero VAD v6)
+- [`code-plc`](https://github.com/cnbeining/code-plc) — packet loss concealment (vs. Opus Deep PLC)
+- [`code-derev`](https://github.com/cnbeining/code-derev) — dereverberation (vs. DeepFilterNet3)
+- [`code-aec`](https://github.com/cnbeining/code-aec) — acoustic echo cancellation (vs. Microsoft DEC)
+- [`code-noise`](https://github.com/cnbeining/code-noise) — speech enhancement / denoising (vs. GTCRN)
+- [`code-eot`](https://github.com/cnbeining/code-eot) — end-of-turn detection (vs. Smart-Turn v3)
 
 ## License
 
