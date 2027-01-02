@@ -191,6 +191,14 @@ Wheel building and release notes are in
 - **Paper 1 (`code-vad`):** Jiasheng Zhuang, Yuanhang Zhang, and Xinghan Chen, *`code-vad`: A 21 KiB Pure-C Causal Voice Activity Detector Without Neural Networks*, [arXiv:2612.49265](https://arxiv.org/abs/2612.49265) (2026).
 - **Paper 2 (Six-Task Suite):** Jiasheng Zhuang, Xinghan Chen, and Yuanhang Zhang, *What Do Neural Networks Buy in Real-Time Speech? Replacing Six Small Neural Voice Models with Pure C99*, preprint (arXiv link forthcoming).
 
+## Authors
+
+Developed at [ACI Chinese Fansub Group](https://chineseaci.com/).
+
+- **David Zhuang (Beining)** — [cnbeining.com](https://www.cnbeining.com/) · GitHub [@cnbeining](https://github.com/cnbeining)
+- **Xinghan Chen (Kirito)** — GitHub [@KiritoMiao](https://github.com/KiritoMiao)
+- **Yuanhang Zhang (sailordiary)** — GitHub [@sailordiary](https://github.com/sailordiary)
+
 ## License
 
 MIT. See [LICENSE](https://github.com/cnbeining/code-vad/blob/main/LICENSE).
