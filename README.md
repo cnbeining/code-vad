@@ -175,15 +175,21 @@ Wheel building and release notes are in
 
 ## Companion Voice Suite
 
-`code-vad` is part of a six-library suite of pure-C99, zero-neural-runtime
-streaming voice DSP components:
+`code-vad` is part of a six-library suite of standalone pure-C99 voice processing systems with no neural runtime:
 
-- [`code-vad`](https://github.com/cnbeining/code-vad) — voice activity detection (vs. Silero VAD v6)
-- [`code-plc`](https://github.com/cnbeining/code-plc) — packet loss concealment (vs. Opus Deep PLC)
-- [`code-derev`](https://github.com/cnbeining/code-derev) — dereverberation (vs. DeepFilterNet3)
-- [`code-aec`](https://github.com/cnbeining/code-aec) — acoustic echo cancellation (vs. Microsoft DEC)
-- [`code-noise`](https://github.com/cnbeining/code-noise) — speech enhancement / denoising (vs. GTCRN)
-- [`code-eot`](https://github.com/cnbeining/code-eot) — end-of-turn detection (vs. Smart-Turn v3)
+| Repository | Task | Size & Single-Core CPU | Performance vs. Neural Rival |
+| --- | --- | --- | --- |
+| **[`code-vad`](https://github.com/cnbeining/code-vad)** *(this repo)* | Streaming 16 kHz voice activity detection | 21.2 KiB, 531x real time | Matches **Silero VAD v6** ROC-AUC (0.9159 vs. 0.9135 AVA-Speech; 0.9786 vs. 0.9809 `vad-bench`) |
+| [`code-plc`](https://github.com/cnbeining/code-plc) | Opus packet loss concealment (20 ms) | 772 KB, 3.81 ms/s | Ahead of **Opus Deep PLC** (3.308 vs. 3.243 PLCMOS, 2.647 vs. 2.629 PESQ on PLC Challenge 2022; 8/8 sealed LibriSpeech cells) |
+| [`code-derev`](https://github.com/cnbeining/code-derev) | Streaming 16 kHz single-channel dereverberation | 1.32 MB, 104.6 ms/s | Ahead of **DeepFilterNet3** in real rooms (+0.432/+0.350 vs. +0.330/+0.264 PESQ gain on RealMAN; rooms only, not a denoiser) |
+| [`code-aec`](https://github.com/cnbeining/code-aec) | Streaming 16 kHz acoustic echo cancellation | 506 KB, 63.6 ms/s (207 KB fast: 17.0 ms/s) | Ahead of **Microsoft DEC** on far-end ERLE (75.71 vs. 71.49 dB; fresh 77.27 vs. 72.33 dB), behind on double-talk quality (3.15 vs. 3.58) |
+| [`code-noise`](https://github.com/cnbeining/code-noise) | Streaming 16 kHz single-channel noise reduction | 580 KB, 70.1 ms/s | Close to **GTCRN** (ahead of GTCRN general on VoiceBank+DEMAND 2.713 vs. 2.534 PESQ; behind on sealed unseen noise 1.995 vs. 2.166) |
+| [`code-eot`](https://github.com/cnbeining/code-eot) | End-of-turn detection (up to 8 s pause) | 11.5 MB, 4.9 ms/decision (22x faster) | Close to **Smart-Turn v3** (87.85% C / 89.40% lab mix vs. v3.0 88.97% and v3.2 INT8 91.64% on Pipecat v3.2) |
+
+## Papers
+
+- **Paper 1 (`code-vad`):** Jiasheng Zhuang, Yuanhang Zhang, and Xinghan Chen, *`code-vad`: A 21 KiB Pure-C Causal Voice Activity Detector Without Neural Networks*, [arXiv:2612.49265](https://arxiv.org/abs/2612.49265) (2026).
+- **Paper 2 (Six-Task Suite):** Jiasheng Zhuang, Xinghan Chen, and Yuanhang Zhang, *What Do Neural Networks Buy in Real-Time Speech? Replacing Six Small Neural Voice Models with Pure C99*, preprint (arXiv link forthcoming).
 
 ## License
 
